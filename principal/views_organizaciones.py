@@ -38,7 +38,7 @@ def asegurar_tipos_organizacion():
 
 
 def _delegacion_scope(user):
-    """Devuelve None para Administrador/superusuario, o la Delegacion asignada para Supervisor."""
+    """Devuelve None para Administrador/superusuario, o la Delegacion asignada para Delegado."""
     es_admin = user.is_superuser or usuario_tiene_rol(user, "Administrador")
     if es_admin:
         return None, True
@@ -83,7 +83,7 @@ def vincular_vecino_a_organizacion(vecino: Vecino | None, junta_id_raw: str | in
     return junta
 
 
-@requiere_roles("Supervisor", "Administrador")
+@requiere_roles("Delegado", "Administrador")
 def organizaciones_lista(request):
     asegurar_tipos_organizacion()
     deleg_scope, es_admin = _delegacion_scope(request.user)
@@ -137,7 +137,7 @@ def organizaciones_lista(request):
     )
 
 
-@requiere_roles("Supervisor", "Administrador")
+@requiere_roles("Delegado", "Administrador")
 def organizacion_crear(request):
     asegurar_tipos_organizacion()
     deleg_scope, _ = _delegacion_scope(request.user)
@@ -163,7 +163,7 @@ def organizacion_crear(request):
     )
 
 
-@requiere_roles("Supervisor", "Administrador")
+@requiere_roles("Delegado", "Administrador")
 def organizacion_editar(request, org_id):
     asegurar_tipos_organizacion()
     org = get_object_or_404(JuntaVecinos.objects.select_related("territorio__delegacion"), pk=org_id)
@@ -192,7 +192,7 @@ def organizacion_editar(request, org_id):
     )
 
 
-@requiere_roles("Supervisor", "Administrador")
+@requiere_roles("Delegado", "Administrador")
 def organizacion_toggle_estado(request, org_id):
     if request.method != "POST":
         return redirect("principal:organizaciones_lista")
@@ -206,7 +206,7 @@ def organizacion_toggle_estado(request, org_id):
     return redirect("principal:organizaciones_lista")
 
 
-@requiere_roles("Supervisor", "Administrador")
+@requiere_roles("Delegado", "Administrador")
 def tipo_organizacion_crear(request):
     if request.method != "POST":
         return redirect("principal:organizaciones_lista")
@@ -220,7 +220,7 @@ def tipo_organizacion_crear(request):
     return redirect("principal:organizaciones_lista")
 
 
-@requiere_roles("Supervisor", "Administrador")
+@requiere_roles("Delegado", "Administrador")
 def tipo_organizacion_toggle(request, tipo_id):
     if request.method != "POST":
         return redirect("principal:organizaciones_lista")
@@ -231,7 +231,7 @@ def tipo_organizacion_toggle(request, tipo_id):
     return redirect("principal:organizaciones_lista")
 
 
-@requiere_roles("Supervisor", "Administrador")
+@requiere_roles("Delegado", "Administrador")
 @transaction.atomic
 def organizacion_directiva(request, org_id):
     org = get_object_or_404(
@@ -351,7 +351,7 @@ def organizacion_directiva(request, org_id):
     )
 
 
-@requiere_roles("Supervisor", "Administrador")
+@requiere_roles("Delegado", "Administrador")
 def dirigencia_finalizar(request, dir_id):
     dirigencia = get_object_or_404(Dirigencia.objects.select_related("junta_vecinos__territorio", "vecino"), pk=dir_id)
     org = dirigencia.junta_vecinos

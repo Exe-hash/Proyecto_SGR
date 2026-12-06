@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from principal import urls as principal_urls
 from principal import views
-from principal.forms import AsignacionMetaForm
+from principal.forms import AsignacionMetaForm, ROLES_BASE_SISTEMA, RolForm
 from principal.models import (
     AjusteDesempeno,
     AsignacionMeta,
@@ -92,7 +92,8 @@ class BaseSGRTestCase(TestCase):
         self.hoy = timezone.localdate()
 
         self.g_func, _ = Group.objects.get_or_create(name="Funcionario")
-        self.g_sup, _ = Group.objects.get_or_create(name="Supervisor")
+        self.g_sup, _ = Group.objects.get_or_create(name="Delegado")
+        self.g_coord, _ = Group.objects.get_or_create(name="Coordinador")
         self.g_admin, _ = Group.objects.get_or_create(name="Administrador")
 
         self.deleg_a = Delegacion.objects.create(nombre="Delegación Antena", activa=True)
@@ -110,8 +111,10 @@ class BaseSGRTestCase(TestCase):
 
         self.func1 = self._crear_usuario("11.111.111-1", "func1@laserena.cl", self.g_func, self.deleg_a)
         self.func2 = self._crear_usuario("22.222.222-2", "func2@laserena.cl", self.g_func, self.deleg_a)
+        self.func_b = self._crear_usuario("25.252.525-5", "funcb@laserena.cl", self.g_func, self.deleg_b)
         self.sup_a = self._crear_usuario("33.333.333-3", "sup_a@laserena.cl", self.g_sup, self.deleg_a)
         self.sup_b = self._crear_usuario("44.444.444-4", "sup_b@laserena.cl", self.g_sup, self.deleg_b)
+        self.coord = self._crear_usuario("45.454.545-5", "coord@laserena.cl", self.g_coord, self.deleg_a)
         self.admin = self._crear_usuario("55.555.555-5", "admin@laserena.cl", self.g_admin, self.deleg_a)
 
         self.trimestre_abierto = Trimestre.objects.create(
@@ -148,8 +151,12 @@ class ControlAccesoPorRolTests(TestCase):
             username="funcionario_test",
             password="ClaveDePrueba123",
         )
-        self.supervisor = User.objects.create_user(
-            username="supervisor_test",
+        self.delegado = User.objects.create_user(
+            username="delegado_test",
+            password="ClaveDePrueba123",
+        )
+        self.coordinador = User.objects.create_user(
+            username="coordinador_test",
             password="ClaveDePrueba123",
         )
         self.administrador = User.objects.create_user(
@@ -158,11 +165,13 @@ class ControlAccesoPorRolTests(TestCase):
         )
 
         grupo_funcionario, _ = Group.objects.get_or_create(name="Funcionario")
-        grupo_supervisor, _ = Group.objects.get_or_create(name="Supervisor")
+        grupo_delegado, _ = Group.objects.get_or_create(name="Delegado")
+        grupo_coordinador, _ = Group.objects.get_or_create(name="Coordinador")
         grupo_administrador, _ = Group.objects.get_or_create(name="Administrador")
 
         self.funcionario.groups.add(grupo_funcionario)
-        self.supervisor.groups.add(grupo_supervisor)
+        self.delegado.groups.add(grupo_delegado)
+        self.coordinador.groups.add(grupo_coordinador)
         self.administrador.groups.add(grupo_administrador)
 
     def test_landing_es_publico(self):
@@ -179,8 +188,9 @@ class ControlAccesoPorRolTests(TestCase):
         self.assertEqual(self.client.get(reverse("principal:equipo")).status_code, 403)
         self.assertEqual(self.client.get(reverse("principal:asignar_tareas")).status_code, 403)
 
-    def test_supervisor_accede_a_equipo_verificacion_y_asignar_tareas(self):
-        self.client.force_login(self.supervisor)
+    def test_delegado_accede_a_equipo_verificacion_y_asignar_tareas(self):
+        self.client.force_login(self.delegado)
+        self.assertEqual(self.client.get(reverse("principal:panel")).status_code, 200)
         self.assertEqual(self.client.get(reverse("principal:equipo")).status_code, 200)
         self.assertEqual(self.client.get(reverse("principal:verificacion")).status_code, 200)
         self.assertEqual(self.client.get(reverse("principal:asignar_tareas")).status_code, 200)
@@ -225,11 +235,11 @@ class SeguridadYPermisosTests(BaseSGRTestCase):
         )
         url = reverse("principal:descargar_evidencia", args=[ev.id])
 
-        # Supervisor de otra delegación debe recibir 403
+        # Delegado de otra delegación debe recibir 403
         self.client.force_login(self.sup_b)
         self.assertEqual(self.client.get(url).status_code, 403)
 
-        # Supervisor de la misma delegación sí accede
+        # Delegado de la misma delegación sí accede
         self.client.force_login(self.sup_a)
         resp_ok = self.client.get(url)
         self.assertEqual(resp_ok.status_code, 200)
@@ -360,7 +370,7 @@ class ReglasNegocioYVerificacionTests(BaseSGRTestCase):
             subtipo_atencion=self.subtipo_normal,
         )
 
-        # Supervisor pide más antecedentes
+        # Delegado pide más antecedentes
         self.client.force_login(self.sup_a)
         self.client.post(
             reverse("principal:verificacion"),
@@ -374,7 +384,7 @@ class ReglasNegocioYVerificacionTests(BaseSGRTestCase):
         ev.refresh_from_db()
         self.assertEqual(ev.estado, "Solicitud de más antecedentes")
 
-        # Supervisor aprueba
+        # Delegado aprueba
         self.client.post(
             reverse("principal:verificacion"),
             {
@@ -388,7 +398,7 @@ class ReglasNegocioYVerificacionTests(BaseSGRTestCase):
         self.assertEqual(ev.estado, "Aprobada")
         self.assertEqual(ev.puntaje_valido, 1)
 
-        # Ni el funcionario ni el supervisor pueden alterar un registro ya aprobado
+        # Ni el funcionario ni el delegado pueden alterar un registro ya aprobado
         with self.assertRaises(ValidationError):
             validar_registro_editable(ev.estado)
 
@@ -455,11 +465,11 @@ class TuboYPropiedadTests(BaseSGRTestCase):
         comp.refresh_from_db()
         self.assertEqual(comp.estado, "En proceso")
 
-        # El Supervisor sí puede marcar Completado; luego queda inmutable
+        # El Delegado sí puede marcar Completado; luego queda inmutable
         self.client.force_login(self.sup_a)
         self.client.post(
             reverse("principal:agenda"),
-            {"codigo": comp.codigo, "nuevo_estado": "Completado", "observacion": "Aprobado por supervisor"},
+            {"codigo": comp.codigo, "nuevo_estado": "Completado", "observacion": "Aprobado por delegado"},
         )
         comp.refresh_from_db()
         self.assertEqual(comp.estado, "Completado")
@@ -484,7 +494,7 @@ class TuboYPropiedadTests(BaseSGRTestCase):
             estado="Pendiente",
             prioridad="Media",
             area="Tubo de trabajo",
-            solicitante="Supervisor",
+            solicitante="Delegado",
             fecha=self.hoy,
             plazo="5 días",
             fecha_limite=fecha_original,
@@ -539,7 +549,7 @@ class TuboYPropiedadTests(BaseSGRTestCase):
 
 
 class OrganizacionesYCatalogosTests(BaseSGRTestCase):
-    def test_supervisor_gestiona_tipos_organizacion_y_bloquea_doble_presidente(self):
+    def test_delegado_gestiona_tipos_organizacion_y_bloquea_doble_presidente(self):
         self.client.force_login(self.sup_a)
 
         # Crear tipo dinámico de organización
@@ -589,7 +599,7 @@ class OrganizacionesYCatalogosTests(BaseSGRTestCase):
         )
         self.assertEqual(Dirigencia.objects.filter(junta_vecinos=org, cargo_dirigencia="Presidente", vigente=True).count(), 1)
 
-        # Supervisor de otra delegación recibe 403
+        # Delegado de otra delegación recibe 403
         self.client.force_login(self.sup_b)
         self.assertEqual(self.client.get(reverse("principal:organizacion_editar", args=[org.id])).status_code, 403)
 
@@ -713,7 +723,7 @@ class MetasAusenciasYCorreoTests(BaseSGRTestCase):
                 asignacion_meta=asig,
             )
 
-        # Registrar ausencia por el supervisor
+        # Registrar ausencia por el delegado
         url_ausencia = _url_de_vista(views.registrar_ausencia)
         tipo_aus = _primera_opcion(Ausencia, "tipo_ausencia", "Licencia médica")
         self.client.force_login(self.sup_a)
@@ -990,7 +1000,7 @@ class Bloque1PanelYTuboTests(BaseSGRTestCase):
         self.assertEqual(obs1.autor, self.func1)
         self.assertIn("Cambio de estado: Pendiente → En proceso.", obs1.texto)
 
-        # Supervisor cierra con observación manual
+        # Delegado cierra con observación manual
         self.client.force_login(self.sup_a)
         self.client.post(
             reverse("principal:agenda"),
@@ -1076,3 +1086,315 @@ class Bloque1PanelYTuboTests(BaseSGRTestCase):
         self.assertIn("commitment-card--proximo", html)
         self.assertIn("Vencido sin cierre", html)
         self.assertIn("Próximo a vencer", html)
+
+
+class Bloque2RolesDelegadoYCoordinadorTests(BaseSGRTestCase):
+    def test_cuatro_roles_base_protegidos_contra_borrado_y_renombrado(self):
+        self.assertEqual(
+            ROLES_BASE_SISTEMA,
+            {"Funcionario", "Delegado", "Coordinador", "Administrador"},
+        )
+        self.client.force_login(self.admin)
+        for grupo in (self.g_func, self.g_sup, self.g_coord, self.g_admin):
+            # Protegido contra borrado en vista
+            self.client.post(reverse("principal:catalogo_accion", args=["roles", grupo.id]))
+            self.assertTrue(Group.objects.filter(pk=grupo.id).exists())
+
+            # Protegido contra renombrado en formulario
+            form = RolForm(data={"name": f"{grupo.name}_Renombrado"}, instance=grupo)
+            self.assertFalse(form.is_valid())
+            self.assertIn("name", form.errors)
+
+    def test_matriz_permisos_coordinador_y_panel_sin_metas_personales(self):
+        # Coordinador sin metas personales asignadas carga /panel/ sin errores
+        self.client.force_login(self.coord)
+        self.assertEqual(AsignacionMeta.objects.filter(funcionario=self.coord).count(), 0)
+        resp_panel = self.client.get(reverse("principal:panel"))
+        self.assertEqual(resp_panel.status_code, 200)
+
+        # Incluso un Coordinador sin PerfilUsuario ni metas carga /panel/ sin error 500
+        coord_sin_perfil = User.objects.create_user(
+            username="coord_sin_perfil",
+            email="coord.noperfil@laserena.cl",
+            password="ClaveSegura123!",
+        )
+        coord_sin_perfil.groups.add(self.g_coord)
+        self.client.force_login(coord_sin_perfil)
+        self.assertEqual(self.client.get(reverse("principal:panel")).status_code, 200)
+
+        # Accesos permitidos del Coordinador
+        self.client.force_login(self.coord)
+        self.assertEqual(self.client.get(reverse("principal:coordinacion")).status_code, 200)
+        self.assertEqual(self.client.get(reverse("principal:equipo")).status_code, 200)
+        self.assertEqual(self.client.get(reverse("principal:agenda")).status_code, 200)
+        self.assertEqual(self.client.get(reverse("principal:catalogo_lista", args=["trimestres"])).status_code, 200)
+        self.assertEqual(self.client.get(reverse("principal:catalogo_lista", args=["catalogo-metas"])).status_code, 200)
+        self.assertEqual(
+            self.client.get(reverse("principal:catalogo_lista", args=["asignaciones-meta"])).status_code,
+            200,
+        )
+
+        # Accesos bloqueados (403) para Coordinador
+        self.assertEqual(self.client.get(reverse("principal:administracion")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("principal:listar_usuarios")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("principal:catalogo_lista", args=["roles"])).status_code, 403)
+        self.assertEqual(self.client.get(reverse("principal:verificacion")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("principal:actividades")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("principal:asignar_tareas")).status_code, 403)
+
+    def test_coordinador_registra_observaciones_multi_delegacion_pero_no_cierra_compromisos(self):
+        comp_b = Compromiso.objects.create(
+            codigo="COM-COORD-B",
+            titulo="Coordinación sector Las Compañías",
+            territorio=self.deleg_b,
+            sector=self.terr_b,
+            responsable=self.func_b,
+            creado_por=self.func_b,
+            estado="Pendiente",
+            area="Gestión territorial",
+            solicitante="Vecino B",
+            fecha=self.hoy,
+            plazo="5 días",
+        )
+        self.client.force_login(self.coord)
+        resp_get = self.client.get(reverse("principal:agenda"))
+        self.assertEqual(resp_get.status_code, 200)
+        self.assertTrue(resp_get.context["es_vista_global"])
+
+        # Puede registrar observación cronológica multi-delegación (HU-24)
+        resp_obs = self.client.post(
+            reverse("principal:agenda"),
+            {
+                "codigo": comp_b.codigo,
+                "nuevo_estado": "Pendiente",
+                "observacion": "Coordinado con Dirección de Tránsito",
+            },
+        )
+        self.assertEqual(resp_obs.status_code, 302)
+        obs = comp_b.observaciones.first()
+        self.assertIsNotNone(obs)
+        self.assertEqual(obs.autor, self.coord)
+        self.assertIn("Coordinado con Dirección de Tránsito", obs.texto)
+
+        # No puede cerrar/cambiar estado del compromiso (403)
+        resp_cierre = self.client.post(
+            reverse("principal:agenda"),
+            {"codigo": comp_b.codigo, "nuevo_estado": "Completado", "observacion": "Intento cierre"},
+        )
+        self.assertEqual(resp_cierre.status_code, 403)
+        comp_b.refresh_from_db()
+        self.assertEqual(comp_b.estado, "Pendiente")
+
+    def test_delegado_aislamiento_estricto_en_ajustes_ausencias_y_reasignacion_hu15(self):
+        respaldo = SimpleUploadedFile("oficio.pdf", b"%PDF-1.4 ok", content_type="application/pdf")
+        url_ajuste = reverse("principal:registrar_ajuste_desempeno")
+        url_ausencia = reverse("principal:registrar_ausencia")
+
+        # Delegado A no puede registrar ajuste ni ausencia a funcionario de Delegación B (403)
+        self.client.force_login(self.sup_a)
+        resp_aj_403 = self.client.post(
+            url_ajuste,
+            {
+                "funcionario_id": self.func_b.id,
+                "trimestre_id": self.trimestre_abierto.id,
+                "tipo": "Felicitación",
+                "porcentaje_ajuste": "5",
+                "motivo": "Intento otra delegación",
+                "archivo_respaldo": respaldo,
+            },
+        )
+        self.assertEqual(resp_aj_403.status_code, 403)
+
+        tipo_aus = _primera_opcion(Ausencia, "tipo_ausencia", "Vacaciones")
+        resp_aus_403 = self.client.post(
+            url_ausencia,
+            {
+                "funcionario_id": self.func_b.id,
+                "trimestre_id": self.trimestre_abierto.id,
+                "tipo_ausencia": tipo_aus,
+                "fecha_inicio": self.hoy.isoformat(),
+                "fecha_termino": self.hoy.isoformat(),
+                "dias_descontados": "2",
+            },
+        )
+        self.assertEqual(resp_aus_403.status_code, 403)
+
+        # Compromiso en Delegación A y compromiso en Delegación B
+        comp_a = Compromiso.objects.create(
+            codigo="COM-REASIG-A",
+            titulo="Atención por cubrir",
+            territorio=self.deleg_a,
+            sector=self.terr_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Pendiente",
+            area="Gestión territorial",
+            solicitante="Vecino A",
+            fecha=self.hoy,
+            plazo="4 días",
+        )
+        comp_b = Compromiso.objects.create(
+            codigo="COM-REASIG-B",
+            titulo="Compromiso ajeno",
+            territorio=self.deleg_b,
+            sector=self.terr_b,
+            responsable=self.func_b,
+            creado_por=self.func_b,
+            estado="Pendiente",
+            area="Gestión territorial",
+            solicitante="Vecino B",
+            fecha=self.hoy,
+            plazo="4 días",
+        )
+
+        # Delegado A no puede reasignar compromiso de Delegación B (403)
+        resp_r1 = self.client.post(
+            reverse("principal:agenda"),
+            {
+                "accion": "reasignar",
+                "codigo": comp_b.codigo,
+                "nuevo_responsable_id": self.func2.id,
+                "motivo_reasignacion": "Intento cruzado",
+            },
+        )
+        self.assertEqual(resp_r1.status_code, 403)
+
+        # Delegado A no puede reasignar compromiso de A hacia funcionario de Delegación B (403)
+        resp_r2 = self.client.post(
+            reverse("principal:agenda"),
+            {
+                "accion": "reasignar",
+                "codigo": comp_a.codigo,
+                "nuevo_responsable_id": self.func_b.id,
+                "motivo_reasignacion": "Intento destino cruzado",
+            },
+        )
+        self.assertEqual(resp_r2.status_code, 403)
+        comp_a.refresh_from_db()
+        self.assertEqual(comp_a.responsable, self.func1)
+
+        # Delegado A sí puede reasignar dentro de su delegación y deja rastro cronológico
+        resp_ok = self.client.post(
+            reverse("principal:agenda"),
+            {
+                "accion": "reasignar",
+                "codigo": comp_a.codigo,
+                "nuevo_responsable_id": self.func2.id,
+                "motivo_reasignacion": "Licencia médica del titular",
+            },
+        )
+        self.assertEqual(resp_ok.status_code, 302)
+        comp_a.refresh_from_db()
+        self.assertEqual(comp_a.responsable, self.func2)
+        obs = comp_a.observaciones.first()
+        self.assertIsNotNone(obs)
+        self.assertIn("Reasignación de compromiso", obs.texto)
+        self.assertIn("Licencia médica del titular", obs.texto)
+
+        # Un compromiso ya Completado o bloqueado NUNCA se puede reasignar
+        comp_a.estado = "Completado"
+        comp_a.save(update_fields=["estado"])
+        self.client.post(
+            reverse("principal:agenda"),
+            {
+                "accion": "reasignar",
+                "codigo": comp_a.codigo,
+                "nuevo_responsable_id": self.func1.id,
+                "motivo_reasignacion": "No debería cambiar",
+            },
+        )
+        comp_a.refresh_from_db()
+        self.assertEqual(comp_a.responsable, self.func2)
+
+    def test_cargar_metas_periodo_por_cargo_respeta_periodos_cerrados(self):
+        CatalogoMeta.objects.create(
+            codigo="M-AUTO-1", nombre="Atenciones sede", cargo_sugerido=self.cargo_gestor, activa=True
+        )
+        CatalogoMeta.objects.create(
+            codigo="M-AUTO-2", nombre="Operativos terreno", cargo_sugerido=self.cargo_gestor, activa=True
+        )
+        trimestre_cerrado = Trimestre.objects.create(
+            codigo="2026-Q3",
+            nombre="Trimestre 3 Cerrado",
+            fecha_inicio=date(2026, 7, 1),
+            fecha_termino=date(2026, 9, 30),
+            dias_computables=62,
+            tope_maximo_porcentaje=120,
+            cerrado=True,
+        )
+
+        self.client.force_login(self.coord)
+
+        # No permite cargar metas en período cerrado
+        self.client.post(
+            reverse("principal:cargar_metas_periodo"),
+            {"trimestre_id": trimestre_cerrado.id, "cantidad_defecto": "15", "tope_cumplimiento": "120"},
+        )
+        self.assertEqual(AsignacionMeta.objects.filter(trimestre=trimestre_cerrado).count(), 0)
+
+        # Carga en período abierto crea asignaciones idempotentes con suma 100% por funcionario
+        self.client.post(
+            reverse("principal:cargar_metas_periodo"),
+            {"trimestre_id": self.trimestre_abierto.id, "cantidad_defecto": "15", "tope_cumplimiento": "120"},
+        )
+        asigs_f1 = AsignacionMeta.objects.filter(funcionario=self.func1, trimestre=self.trimestre_abierto)
+        self.assertEqual(asigs_f1.count(), 2)
+        self.assertEqual(sum(a.ponderacion for a in asigs_f1), 100)
+
+        # Segunda ejecución es idempotente y no duplica
+        total_antes = AsignacionMeta.objects.filter(trimestre=self.trimestre_abierto).count()
+        self.client.post(
+            reverse("principal:cargar_metas_periodo"),
+            {"trimestre_id": self.trimestre_abierto.id, "cantidad_defecto": "15", "tope_cumplimiento": "120"},
+        )
+        self.assertEqual(AsignacionMeta.objects.filter(trimestre=self.trimestre_abierto).count(), total_antes)
+
+    def test_exportar_informe_csv_alcance_delegado_vs_coordinador(self):
+        # Delegado A solo exporta su delegación aunque intente pasar otro delegacion_id
+        self.client.force_login(self.sup_a)
+        resp_del = self.client.get(
+            reverse("principal:exportar_informe_equipo"),
+            {"delegacion_id": self.deleg_b.id},
+        )
+        self.assertEqual(resp_del.status_code, 200)
+        contenido_del = resp_del.content.decode("utf-8-sig")
+        self.assertIn(self.deleg_a.nombre, contenido_del)
+        self.assertNotIn(self.deleg_b.nombre, contenido_del)
+
+        # Coordinador exporta consolidado de todas las delegaciones
+        self.client.force_login(self.coord)
+        resp_coord = self.client.get(reverse("principal:exportar_informe_equipo"))
+        self.assertEqual(resp_coord.status_code, 200)
+        contenido_coord = resp_coord.content.decode("utf-8-sig")
+        self.assertIn("Todas las delegaciones", contenido_coord)
+        self.assertIn(self.deleg_a.nombre, contenido_coord)
+        self.assertIn(self.deleg_b.nombre, contenido_coord)
+
+    def test_cargar_datos_demo_migra_supervisor_a_delegado_y_crea_coord_demo_idempotente(self):
+        # Simular escenario heredado donde todavía existe el grupo Supervisor con un usuario
+        g_legacy, _ = Group.objects.get_or_create(name="Supervisor")
+        usr_legacy = User.objects.create_user(username="legacy_sup", password="ClaveSegura123!")
+        usr_legacy.groups.add(g_legacy)
+
+        out1 = StringIO()
+        call_command("cargar_datos_demo", stdout=out1)
+
+        self.assertFalse(Group.objects.filter(name="Supervisor").exists())
+        self.assertTrue(Group.objects.filter(name="Delegado").exists())
+        self.assertTrue(Group.objects.filter(name="Coordinador").exists())
+
+        usr_legacy.refresh_from_db()
+        self.assertTrue(usr_legacy.groups.filter(name="Delegado").exists())
+
+        coord_demo = User.objects.get(username="coord_demo")
+        self.assertEqual(coord_demo.email, "coord.demo@laserena.cl")
+        self.assertTrue(coord_demo.groups.filter(name="Coordinador").exists())
+
+        sup_antena = User.objects.get(username="sup_antena")
+        self.assertTrue(sup_antena.groups.filter(name="Delegado").exists())
+
+        # Segunda ejecución idempotente
+        out2 = StringIO()
+        call_command("cargar_datos_demo", stdout=out2)
+        self.assertEqual(Group.objects.filter(name="Delegado").count(), 1)
+        self.assertEqual(User.objects.filter(username="coord_demo").count(), 1)

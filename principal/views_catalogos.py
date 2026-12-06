@@ -1,8 +1,10 @@
 from django.contrib import messages
 from django.contrib.auth.models import Group
+from django.core.exceptions import PermissionDenied
 from django.db.models.deletion import ProtectedError
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect
+from django.urls import reverse
 
 from .forms import (
     ROLES_BASE_SISTEMA,
@@ -30,7 +32,9 @@ from .models import (
     Trimestre,
     Vecino,
 )
-from .views import renderizar, requiere_roles
+from .views import renderizar, requiere_roles, usuario_tiene_rol
+
+CATALOGOS_COORDINACION = {"trimestres", "catalogo-metas", "asignaciones-meta"}
 
 def _bool_txt(val, si="Sí", no="No"):
     return si if val else no
@@ -219,9 +223,36 @@ def _get_cfg(slug: str) -> dict:
     return cfg
 
 
-@requiere_roles("Administrador")
+def _verificar_permiso_catalogo(user, slug: str) -> None:
+    """Administrador accede a todos los catálogos; Coordinador solo a Metas y Períodos."""
+    es_admin = user.is_superuser or usuario_tiene_rol(user, "Administrador")
+    if es_admin:
+        return
+    if slug in CATALOGOS_COORDINACION and usuario_tiene_rol(user, "Coordinador"):
+        return
+    raise PermissionDenied("No tienes permisos para administrar este catálogo.")
+
+
+def _contexto_retorno_catalogo(user, slug: str, cfg: dict) -> dict:
+    es_admin = user.is_superuser or usuario_tiene_rol(user, "Administrador")
+    if not es_admin and usuario_tiene_rol(user, "Coordinador"):
+        tab = "periodos" if slug == "trimestres" else "metas"
+        return {
+            "pagina": "coordinacion",
+            "volver_url": f"{reverse('principal:coordinacion')}?tab={tab}",
+            "volver_label": "Volver a Coordinación",
+        }
+    return {
+        "pagina": "administracion",
+        "volver_url": f"{reverse('principal:administracion')}?tab={cfg['tab_volver']}",
+        "volver_label": "Volver a Administración",
+    }
+
+
+@requiere_roles("Coordinador", "Administrador")
 def catalogo_lista(request, slug):
     cfg = _get_cfg(slug)
+    _verificar_permiso_catalogo(request.user, slug)
     qs = cfg["model"].objects.all()
     if cfg["select_related"]:
         qs = qs.select_related(*cfg["select_related"])
@@ -253,11 +284,12 @@ def catalogo_lista(request, slug):
             "es_borrado": es_borrado,
         })
 
+    ctx_ret = _contexto_retorno_catalogo(request.user, slug, cfg)
     return renderizar(
         request,
         "principal/catalogo_lista.html",
         {
-            "pagina": "administracion",
+            **ctx_ret,
             "slug": slug,
             "titulo": cfg["titulo"],
             "singular": cfg["singular"],
@@ -268,9 +300,10 @@ def catalogo_lista(request, slug):
     )
 
 
-@requiere_roles("Administrador")
+@requiere_roles("Coordinador", "Administrador")
 def catalogo_crear(request, slug):
     cfg = _get_cfg(slug)
+    _verificar_permiso_catalogo(request.user, slug)
     FormClass = cfg["form"]
 
     if request.method == "POST":
@@ -282,11 +315,12 @@ def catalogo_crear(request, slug):
     else:
         form = FormClass()
 
+    ctx_ret = _contexto_retorno_catalogo(request.user, slug, cfg)
     return renderizar(
         request,
         "principal/catalogo_form.html",
         {
-            "pagina": "administracion",
+            **ctx_ret,
             "slug": slug,
             "titulo": f"Nuevo/a {cfg['singular']}",
             "subtitulo": cfg["titulo"],
@@ -296,9 +330,10 @@ def catalogo_crear(request, slug):
     )
 
 
-@requiere_roles("Administrador")
+@requiere_roles("Coordinador", "Administrador")
 def catalogo_editar(request, slug, pk):
     cfg = _get_cfg(slug)
+    _verificar_permiso_catalogo(request.user, slug)
     FormClass = cfg["form"]
     obj = get_object_or_404(cfg["model"], pk=pk)
 
@@ -311,11 +346,12 @@ def catalogo_editar(request, slug, pk):
     else:
         form = FormClass(instance=obj)
 
+    ctx_ret = _contexto_retorno_catalogo(request.user, slug, cfg)
     return renderizar(
         request,
         "principal/catalogo_form.html",
         {
-            "pagina": "administracion",
+            **ctx_ret,
             "slug": slug,
             "titulo": f"Editar {cfg['singular']}",
             "subtitulo": str(obj),
@@ -325,12 +361,13 @@ def catalogo_editar(request, slug, pk):
     )
 
 
-@requiere_roles("Administrador")
+@requiere_roles("Coordinador", "Administrador")
 def catalogo_accion(request, slug, pk):
+    cfg = _get_cfg(slug)
+    _verificar_permiso_catalogo(request.user, slug)
     if request.method != "POST":
         return redirect("principal:catalogo_lista", slug=slug)
 
-    cfg = _get_cfg(slug)
     obj = get_object_or_404(cfg["model"], pk=pk)
     toggle_field = cfg["toggle_field"]
 

@@ -113,8 +113,8 @@
           <div class="col-md-4">
             <label class="form-label text-muted small mb-1">Teléfono</label>
             <div class="input-group">
-              <input type="text" name="telefono" class="form-control" value="{{ caso.telefono }}" {% if not caso.es_dueno_o_supervisor %}disabled{% endif %}>
-              {% if caso.es_dueno_o_supervisor %}
+              <input type="text" name="telefono" class="form-control" value="{{ caso.telefono }}" {% if not caso.es_dueno_o_delegado %}disabled{% endif %}>
+              {% if caso.es_dueno_o_delegado %}
               <button type="submit" class="btn btn-outline-secondary btn-sm">Guardar</button>
               {% endif %}
             </div>
@@ -206,7 +206,7 @@
                     </div>
                     <div class="col-md-4">
                       <label class="form-label fw-bold small mb-1">Validación</label>
-                      {% if es_supervisor and g.puede_editar %}
+                      {% if es_delegado and g.puede_editar %}
                       <select name="validacion" class="form-select form-select-sm fw-bold">
                         <option value="Pendiente" {% if g.validacion == 'Pendiente' %}selected{% endif %}>Pendiente</option>
                         <option value="Aprobada" {% if g.esta_aprobada %}selected{% endif %}>Aprobada</option>
@@ -442,7 +442,7 @@
               </div>
               <div class="col-md-6">
                 <label class="form-label fw-bold small mb-1">Validación</label>
-                {% if es_supervisor %}
+                {% if es_delegado %}
                 <select name="validacion" class="form-select fw-bold">
                   <option value="Pendiente" selected>Pendiente</option>
                   <option value="Aprobada">Aprobada</option>

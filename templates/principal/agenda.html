@@ -203,10 +203,10 @@
         <option value="En proceso">En proceso</option>
         <option value="Vencido" hidden>Vencido</option>
         <option value="Completado" {% if not puede_resolver_tubo %}disabled{% endif %}>
-          Completado{% if not puede_resolver_tubo %} (solo Supervisor){% endif %}
+          Completado{% if not puede_resolver_tubo %} (solo Delegado){% endif %}
         </option>
         <option value="Rechazado" {% if not puede_resolver_tubo %}disabled{% endif %}>
-          Rechazado{% if not puede_resolver_tubo %} (solo Supervisor){% endif %}
+          Rechazado{% if not puede_resolver_tubo %} (solo Delegado){% endif %}
         </option>
       </select>
     </label>
@@ -234,6 +234,28 @@
     </div>
     <small id="drawer-edit-hint">Los cambios de estado se guardarán al presionar Guardar.</small>
   </form>
+
+  {% if puede_reasignar_tubo %}
+  <form method="post" id="drawer-reasignar-form" class="mt-3 pt-3 border-top">
+    {% csrf_token %}
+    <input type="hidden" name="accion" value="reasignar">
+    <input type="hidden" name="codigo" id="hidden-reasignar-code">
+    <h3 class="h6 fw-bold mb-2">Reasignar por ausencia (Delegado)</h3>
+    <div class="mb-2">
+      <label class="form-label small fw-bold mb-1" for="reasignar-responsable">Nuevo funcionario responsable</label>
+      <select name="nuevo_responsable_id" id="reasignar-responsable" class="form-select form-select-sm" required>
+        <option value="">-- Seleccionar funcionario --</option>
+        {% for f in funcionarios_reasignacion %}
+          <option value="{{ f.id }}">{{ f.get_full_name|default:f.username }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="mb-2">
+      <input type="text" name="motivo_reasignacion" id="reasignar-motivo" class="form-control form-control-sm" placeholder="Motivo (Ej: Ausencia / Licencia médica)">
+    </div>
+    <button type="submit" class="btn btn-sm btn-outline-danger w-100 fw-bold" id="btn-reasignar">Reasignar compromiso</button>
+  </form>
+  {% endif %}
 </aside>
 
 {% else %}
@@ -383,7 +405,7 @@
               <select name="estado" class="form-select">
                 <option value="En proceso">En proceso</option>
                 <option value="No aplica">No aplica</option>
-                {% if es_supervisor %}
+                {% if es_delegado %}
                   <option value="Aprobada">Aprobada</option>
                   <option value="Finalizada">Finalizada</option>
                 {% endif %}
@@ -494,7 +516,7 @@
           {% if carta.esta_bloqueada %}
             <div class="alert alert-success py-2 small">Esta carta está en estado <strong>{{ carta.estado }}</strong> y no permite modificaciones.</div>
           {% elif not carta.puede_editar_ui %}
-            <div class="alert alert-secondary py-2 small">Solo el funcionario responsable o un Supervisor puede modificar esta carta.</div>
+            <div class="alert alert-secondary py-2 small">Solo el funcionario responsable o un Delegado puede modificar esta carta.</div>
           {% endif %}
           <div class="row g-3">
             <div class="col-md-4">
@@ -516,7 +538,7 @@
                 <option value="En proceso" {% if carta.estado == 'En proceso' %}selected{% endif %}>En proceso</option>
                 <option value="No aplica" {% if carta.estado == 'No aplica' %}selected{% endif %}>No aplica</option>
                 <option value="Finalizada" {% if carta.estado == 'Finalizada' %}selected{% endif %}>Finalizada</option>
-                {% if es_supervisor or carta.estado == 'Aprobada' %}
+                {% if es_delegado or carta.estado == 'Aprobada' %}
                   <option value="Aprobada" {% if carta.estado == 'Aprobada' %}selected{% endif %}>Aprobada</option>
                 {% endif %}
               </select>
@@ -646,11 +668,20 @@ document.addEventListener("DOMContentLoaded", function () {
         document.getElementById("drawer-history-container").innerHTML = this.querySelector(".historial-oculto").innerHTML;
 
         const editable = this.dataset.editable === "1";
+        const comentar = this.dataset.comentar === "1";
+        const reasignar = this.dataset.reasignar === "1";
         const bloqueado = this.dataset.bloqueado === "1";
         selectState.disabled = !editable;
-        commentInput.disabled = !editable;
-        submitBtn.disabled = !editable;
-        editHint.style.display = editable ? "block" : "none";
+        commentInput.disabled = !(editable || comentar);
+        submitBtn.disabled = !(editable || comentar);
+        editHint.style.display = (editable || comentar) ? "block" : "none";
+
+        const formReasig = document.getElementById("drawer-reasignar-form");
+        if (formReasig) {
+          const hiddenReasig = document.getElementById("hidden-reasignar-code");
+          if (hiddenReasig) hiddenReasig.value = this.dataset.code;
+          formReasig.style.display = (!bloqueado && reasignar) ? "block" : "none";
+        }
 
         if (deadlineAlert) {
           const alertaPlazo = this.dataset.alertaPlazo || "";
@@ -670,8 +701,11 @@ document.addEventListener("DOMContentLoaded", function () {
         if (bloqueado) {
           readonlyAlert.textContent = "Este compromiso está aprobado o completado y no permite modificaciones.";
           readonlyAlert.classList.remove("d-none");
+        } else if (!editable && comentar) {
+          readonlyAlert.textContent = "Modo Coordinación: puedes registrar observaciones cronológicas de seguimiento entre delegaciones.";
+          readonlyAlert.classList.remove("d-none");
         } else if (!editable) {
-          readonlyAlert.textContent = "Modo solo consulta: solo el funcionario responsable o un Supervisor puede modificar este registro.";
+          readonlyAlert.textContent = "Modo solo consulta: solo el funcionario responsable o un Delegado puede modificar este registro.";
           readonlyAlert.classList.remove("d-none");
         } else {
           readonlyAlert.classList.add("d-none");

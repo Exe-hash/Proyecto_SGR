@@ -71,7 +71,7 @@
     </div>
 
     <nav class="sidebar-nav">
-      {% if puede_registrar_actividades or puede_administrar %}
+      {% if puede_ver_panel %}
       <a href="{% url 'principal:panel' %}" class="nav-link {% if pagina == 'panel' %}active{% endif %}">
         <svg class="icon" aria-hidden="true"><use href="#icon-home"></use></svg>
         Mi Panel
@@ -113,12 +113,21 @@
       </a>
       {% endif %}
 
-      {% if puede_ver_equipo or puede_administrar %}
+      {% if puede_ver_coordinacion %}
+      <a href="{% url 'principal:coordinacion' %}" class="nav-link {% if pagina == 'coordinacion' %}active{% endif %}">
+        <svg class="icon" aria-hidden="true"><use href="#icon-settings"></use></svg>
+        Coordinación
+      </a>
+      {% endif %}
+
+      {% if puede_ver_equipo or puede_ver_coordinacion or puede_administrar %}
       <a href="{% url 'principal:equipo' %}" class="nav-link {% if pagina == 'equipo' %}active{% endif %}">
         <svg class="icon" aria-hidden="true"><use href="#icon-user"></use></svg>
         Resumen de Equipo
       </a>
+      {% endif %}
 
+      {% if puede_ver_equipo or puede_administrar %}
       <a href="{% url 'principal:asignar_tareas' %}" class="nav-link {% if pagina == 'asignar_tareas' %}active{% endif %}">
         <svg class="icon" aria-hidden="true"><use href="#icon-edit"></use></svg>
         Asignar Tareas
@@ -134,6 +143,10 @@
 
       {% if puede_administrar %}
       <hr style="border: 0; border-top: 1px solid rgba(255,255,255,0.2); margin: 0.75rem 0;">
+      <a href="{% url 'principal:coordinacion' %}" class="nav-link {% if pagina == 'coordinacion' %}active{% endif %}">
+        <svg class="icon" aria-hidden="true"><use href="#icon-file"></use></svg>
+        Coordinación
+      </a>
       <a href="{% url 'principal:administracion' %}" class="nav-link {% if pagina == 'administracion' %}active{% endif %}">
         <svg class="icon" aria-hidden="true"><use href="#icon-settings"></use></svg>
         Administración

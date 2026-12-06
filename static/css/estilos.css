@@ -1884,3 +1884,50 @@ textarea:focus-visible {
   padding: 6px 8px;
   border-radius: 4px;
 }
+
+/* =========================================================
+   Grilla KPI uniforme en /equipo/
+   ========================================================= */
+.equipo-kpi-card {
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 1.25rem 1.35rem;
+  border: 0;
+  border-radius: 1rem;
+  background: #fff;
+  box-shadow: 0 0.125rem 0.25rem rgba(0, 0, 0, 0.075);
+}
+
+.equipo-kpi-title {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: #6c757d;
+  margin: 0 0 0.75rem 0;
+  line-height: 1.25;
+}
+
+.equipo-kpi-value {
+  font-size: 2.15rem;
+  font-weight: 800;
+  line-height: 1.05;
+  margin: 0;
+  display: block;
+}
+
+.equipo-kpi-sub {
+  font-size: 0.82rem;
+  color: #6c757d;
+  margin-top: 0.35rem;
+  display: block;
+  line-height: 1.25;
+}
+
+.equipo-kpi-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  align-items: end;
+}

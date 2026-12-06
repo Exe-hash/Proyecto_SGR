@@ -430,21 +430,21 @@ def calcular_resumen_equipo(funcionarios_qs, inicio_periodo: date, fin_periodo: 
 
 def enviar_notificacion_ajuste(ajuste: AjusteDesempeno) -> tuple[bool, str]:
     """
-    Envía un correo formal al funcionario cuando el Supervisor le hace llegar
+    Envía un correo formal al funcionario cuando el Delegado le hace llegar
     una Felicitación o un Reclamo/Penalización recibido desde fuera del sistema.
     """
     destinatario = (ajuste.funcionario.email or "").strip()
     if not destinatario:
         return False, "El funcionario no tiene correo registrado; el ajuste quedó visible en su Panel."
 
-    supervisor_nombre = ajuste.registrado_por.get_full_name().strip() or ajuste.registrado_por.username
+    delegado_nombre = ajuste.registrado_por.get_full_name().strip() or ajuste.registrado_por.username
     funcionario_nombre = ajuste.funcionario.get_full_name().strip() or ajuste.funcionario.username
     signo = "+" if float(ajuste.porcentaje_ajuste) >= 0 else ""
 
     asunto = f"[SGR] {ajuste.tipo} registrada en tu desempeño ({ajuste.trimestre.codigo})"
     cuerpo = (
         f"Hola {funcionario_nombre},\n\n"
-        f"Tu jefatura ({supervisor_nombre}) ha registrado una {ajuste.tipo.lower()} recibida para tu gestión "
+        f"Tu jefatura ({delegado_nombre}) ha registrado una {ajuste.tipo.lower()} recibida para tu gestión "
         f"en el período {ajuste.trimestre.nombre}.\n\n"
         f"- Tipo: {ajuste.tipo}\n"
         f"- Impacto en semáforo: {signo}{ajuste.porcentaje_ajuste}%\n"

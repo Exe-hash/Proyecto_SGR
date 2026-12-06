@@ -20,6 +20,9 @@ from .models import (
 )
 from .reglas import normalizar_rut
 
+ROLES_BASE_SISTEMA = {"Funcionario", "Delegado", "Coordinador", "Administrador"}
+
+
 class UsuarioCRUDForm(forms.ModelForm):
     password = forms.CharField(
         widget=forms.PasswordInput(
@@ -34,8 +37,8 @@ class UsuarioCRUDForm(forms.ModelForm):
 
     grupo = forms.ModelChoiceField(
         queryset=Group.objects.filter(
-            name__in=["Funcionario", "Supervisor", "Administrador"]
-        ),
+            name__in=ROLES_BASE_SISTEMA
+        ).order_by("name"),
         required=True,
         label="Perfil de Sistema (Rol)",
         widget=forms.Select(attrs={"class": "form-select"}),
@@ -547,16 +550,13 @@ class AsignacionMetaForm(forms.ModelForm):
                 )
         return cleaned
 
-ROLES_BASE_SISTEMA = {"Funcionario", "Supervisor", "Administrador"}
-
-
 class RolForm(forms.ModelForm):
     class Meta:
         model = Group
         fields = ["name"]
         labels = {"name": "Nombre del rol"}
         widgets = {
-            "name": forms.TextInput(attrs={"class": "form-control", "placeholder": "Ej: Auditor / Delegado"}),
+            "name": forms.TextInput(attrs={"class": "form-control", "placeholder": "Ej: Auditor / Apoyo Técnico"}),
         }
 
     def clean_name(self):

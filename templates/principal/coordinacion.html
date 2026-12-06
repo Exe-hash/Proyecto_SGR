@@ -1,0 +1,336 @@
+{% extends 'principal/base.html' %}
+{% block title %}Coordinación Comunal | SGR{% endblock %}
+
+{% block content %}
+<div class="container-fluid px-0">
+  <div class="d-flex flex-wrap justify-content-between align-items-end gap-3 mb-4">
+    <div>
+      <h1 class="mb-1">Módulo de Coordinación Comunal</h1>
+      <p class="text-muted mb-0">
+        Tablero consolidado multi-delegación, gestión de metas por cargo, trimestres y exportación de informes.
+      </p>
+    </div>
+
+    <div class="d-flex flex-wrap gap-2 align-items-center">
+      <form method="get" class="d-flex gap-2">
+        <input type="hidden" name="tab" value="{{ tab_activo }}">
+        <select name="delegacion_id" class="form-select form-select-sm" onchange="this.form.submit()">
+          <option value="">Todas las delegaciones</option>
+          {% for d in delegaciones %}
+            <option value="{{ d.id }}" {% if filtro_deleg == d.id|stringformat:"s" %}selected{% endif %}>{{ d.nombre }}</option>
+          {% endfor %}
+        </select>
+      </form>
+      <a href="{% url 'principal:exportar_informe_equipo' %}{% if filtro_deleg %}?delegacion_id={{ filtro_deleg }}{% endif %}" class="btn btn-sm btn-danger fw-bold" style="background-color: #ad0007;">
+        Exportar Informe CSV
+      </a>
+    </div>
+  </div>
+
+  <ul class="nav nav-tabs mb-4" id="coordTabs" role="tablist">
+    <li class="nav-item" role="presentation">
+      <button class="nav-link {% if tab_activo == 'tablero' %}active text-dark{% else %}text-secondary{% endif %} fw-bold" data-bs-toggle="tab" data-bs-target="#tab-tablero" type="button" role="tab">
+        Tablero Consolidado y Felicitaciones
+      </button>
+    </li>
+    <li class="nav-item" role="presentation">
+      <button class="nav-link {% if tab_activo == 'metas' %}active text-dark{% else %}text-secondary{% endif %} fw-bold" data-bs-toggle="tab" data-bs-target="#tab-metas" type="button" role="tab">
+        Metas y Asignaciones ({{ asignaciones_meta|length }})
+      </button>
+    </li>
+    <li class="nav-item" role="presentation">
+      <button class="nav-link {% if tab_activo == 'periodos' %}active text-dark{% else %}text-secondary{% endif %} fw-bold" data-bs-toggle="tab" data-bs-target="#tab-periodos" type="button" role="tab">
+        Trimestres / Períodos ({{ trimestres|length }})
+      </button>
+    </li>
+  </ul>
+
+  <div class="tab-content" id="coordTabsContent">
+    <!-- 1. TABLERO CONSOLIDADO -->
+    <div class="tab-pane fade {% if tab_activo == 'tablero' %}show active{% endif %}" id="tab-tablero" role="tabpanel">
+      <div class="row g-3 mb-4">
+        <div class="col-md-3">
+          <div class="card shadow-sm border-0 rounded-4 h-100 p-4">
+            <h6 class="text-muted fw-bold mb-2">Cumplimiento Consolidado</h6>
+            <div class="d-flex align-items-baseline gap-2">
+              <h2 class="display-6 fw-bold mb-0">{{ avance_global }}%</h2>
+              <span class="badge {{ semaforo_global.badge }}">{{ semaforo_global.estado }}</span>
+            </div>
+            <div class="progress mt-3" style="height: 8px;">
+              <div class="progress-bar {{ semaforo_global.bar }}" style="width: {{ barra_global }}%;"></div>
+            </div>
+          </div>
+        </div>
+        <div class="col-md-3">
+          <div class="card shadow-sm border-0 rounded-4 h-100 p-4">
+            <h6 class="text-muted fw-bold mb-2">Evidencias Aprobadas</h6>
+            <h2 class="display-6 fw-bold text-success mb-1">{{ total_aprobadas }}</h2>
+            <small class="text-muted">{{ total_puntaje_valido }} con puntaje válido</small>
+          </div>
+        </div>
+        <div class="col-md-3">
+          <div class="card shadow-sm border-0 rounded-4 h-100 p-4">
+            <h6 class="text-muted fw-bold mb-2">Pendientes de Revisión</h6>
+            <h2 class="display-6 fw-bold text-warning mb-1">{{ total_revision }}</h2>
+            <small class="text-muted">{{ total_general }} registradas en período</small>
+          </div>
+        </div>
+        <div class="col-md-3">
+          <div class="card shadow-sm border-0 rounded-4 h-100 p-4">
+            <h6 class="text-muted fw-bold mb-2">Compromisos y Cartas</h6>
+            <h2 class="display-6 fw-bold text-primary mb-1">{{ total_compromisos }}</h2>
+            <small class="text-muted">{{ total_cartas }} cartas de oficina de partes</small>
+          </div>
+        </div>
+      </div>
+
+      <div class="card shadow-sm border-0 rounded-4 mb-4">
+        <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center border-bottom">
+          <h6 class="mb-0 fw-bold">Resumen Comparativo por Delegación</h6>
+          <a href="{% url 'principal:agenda' %}" class="btn btn-sm btn-outline-danger">Ir a Agenda Multi-Delegación</a>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0 small">
+            <thead class="table-light text-secondary">
+              <tr>
+                <th class="ps-4">Delegación</th>
+                <th>Funcionarios</th>
+                <th>Avance Real</th>
+                <th>Semáforo</th>
+                <th>Aprobadas</th>
+                <th>Pendientes</th>
+                <th>Compromisos</th>
+                <th class="text-end pe-4">Detalle</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for d in resumen_por_delegacion %}
+              <tr>
+                <td class="ps-4 fw-bold">{{ d.nombre }}</td>
+                <td>{{ d.cantidad_funcionarios }}</td>
+                <td><strong>{{ d.avance_global }}%</strong></td>
+                <td><span class="badge {{ d.semaforo_global.badge }}">{{ d.semaforo_global.estado }}</span></td>
+                <td>{{ d.total_aprobadas }}</td>
+                <td>{{ d.total_revision }}</td>
+                <td>{{ d.total_compromisos }}</td>
+                <td class="text-end pe-4">
+                  <a href="{% url 'principal:equipo' %}?delegacion_id={{ d.id }}" class="btn btn-sm btn-outline-primary">Ver Equipo</a>
+                </td>
+              </tr>
+              {% empty %}
+              <tr><td colspan="8" class="text-center p-4 text-muted">No hay delegaciones activas registradas.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card shadow-sm border-0 rounded-4">
+        <div class="card-header bg-white py-3 border-bottom">
+          <h6 class="mb-0 fw-bold">Revisión de Felicitaciones con Respaldo Formal</h6>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0 small">
+            <thead class="table-light text-secondary">
+              <tr>
+                <th class="ps-4">Fecha</th>
+                <th>Funcionario</th>
+                <th>Delegación</th>
+                <th>Trimestre</th>
+                <th>Bono</th>
+                <th>Motivo</th>
+                <th class="text-end pe-4">Respaldo</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for f in felicitaciones_recientes %}
+              <tr>
+                <td class="ps-4">{{ f.fecha_registro|date:"d/m/Y" }}</td>
+                <td class="fw-bold">{{ f.funcionario.get_full_name|default:f.funcionario.username }}</td>
+                <td>{{ f.funcionario.perfil.delegacion.nombre|default:"-" }}</td>
+                <td>{{ f.trimestre.codigo }}</td>
+                <td><span class="badge bg-success">+{{ f.porcentaje_ajuste }}%</span></td>
+                <td>{{ f.motivo|truncatechars:80 }}</td>
+                <td class="text-end pe-4">
+                  {% if f.archivo_respaldo %}
+                    <a href="{% url 'principal:descargar_respaldo_ajuste' f.id %}" target="_blank" class="btn btn-sm btn-outline-dark">Ver respaldo</a>
+                  {% else %}
+                    <span class="badge bg-warning text-dark">Sin respaldo</span>
+                  {% endif %}
+                </td>
+              </tr>
+              {% empty %}
+              <tr><td colspan="7" class="text-center p-4 text-muted">No se registran felicitaciones para el filtro actual.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. METAS Y CARGA POR PERÍODO -->
+    <div class="tab-pane fade {% if tab_activo == 'metas' %}show active{% endif %}" id="tab-metas" role="tabpanel">
+      <div class="row g-3 mb-4">
+        <div class="col-md-4">
+          <div class="card shadow-sm border-0 rounded-4 p-3 h-100 d-flex flex-column">
+            <h6 class="fw-bold mb-1">Catálogo General de Metas ({{ catalogo_metas|length }})</h6>
+            <p class="text-muted small mb-3">Plantilla normalizada de metas sugeridas por cargo.</p>
+            <div class="mt-auto d-flex gap-2">
+              <a href="{% url 'principal:catalogo_lista' 'catalogo-metas' %}" class="btn btn-sm btn-outline-dark flex-grow-1">Gestionar</a>
+              <a href="{% url 'principal:catalogo_crear' 'catalogo-metas' %}" class="btn btn-sm btn-danger" style="background-color: #ad0007;">+ Nueva</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-md-4">
+          <div class="card shadow-sm border-0 rounded-4 p-3 h-100 d-flex flex-column">
+            <h6 class="fw-bold mb-1">Asignaciones por Funcionario ({{ asignaciones_meta|length }})</h6>
+            <p class="text-muted small mb-3">Cantidad exigida, ponderación (máx. 100%) y tope 120% por trimestre.</p>
+            <div class="mt-auto d-flex gap-2">
+              <a href="{% url 'principal:catalogo_lista' 'asignaciones-meta' %}" class="btn btn-sm btn-outline-dark flex-grow-1">Gestionar</a>
+              <a href="{% url 'principal:catalogo_crear' 'asignaciones-meta' %}" class="btn btn-sm btn-danger" style="background-color: #ad0007;">+ Asignar</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-md-4">
+          <div class="card shadow-sm border-0 rounded-4 p-3 h-100 border-start border-4 border-danger">
+            <h6 class="fw-bold mb-2">Cargar Metas Vigentes al Período</h6>
+            <form method="post" action="{% url 'principal:cargar_metas_periodo' %}">
+              {% csrf_token %}
+              <div class="mb-2">
+                <label class="form-label small fw-bold mb-1">Trimestre abierto destino *</label>
+                <select name="trimestre_id" class="form-select form-select-sm" required>
+                  <option value="">-- Seleccionar período abierto --</option>
+                  {% for t in trimestres_abiertos %}
+                    <option value="{{ t.id }}">{{ t.codigo }} · {{ t.nombre }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="mb-2">
+                <label class="form-label small fw-bold mb-1">Fuente de carga</label>
+                <select name="trimestre_origen_id" class="form-select form-select-sm">
+                  <option value="">Catálogo vigente según cargo (automático)</option>
+                  {% for t in trimestres %}
+                    <option value="{{ t.id }}">Clonar asignaciones desde {{ t.codigo }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="row g-2 mb-2">
+                <div class="col-6">
+                  <label class="form-label small mb-0">Cant. base</label>
+                  <input type="number" name="cantidad_defecto" class="form-control form-control-sm" value="10" min="1">
+                </div>
+                <div class="col-6">
+                  <label class="form-label small mb-0">Tope (%)</label>
+                  <input type="number" name="tope_cumplimiento" class="form-control form-control-sm" value="120" min="100" max="150">
+                </div>
+              </div>
+              <button type="submit" class="btn btn-sm btn-danger w-100 fw-bold" style="background-color: #ad0007;">
+                Cargar metas en período abierto
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <div class="card shadow-sm border-0 rounded-4">
+        <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center border-bottom">
+          <h6 class="mb-0 fw-bold">Asignaciones de Metas Registradas</h6>
+          <a href="{% url 'principal:catalogo_crear' 'asignaciones-meta' %}" class="btn btn-sm btn-danger fw-bold" style="background-color: #ad0007;">+ Asignar Meta</a>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0 small">
+            <thead class="table-light">
+              <tr>
+                <th class="ps-4">Trimestre</th>
+                <th>Delegación</th>
+                <th>Funcionario</th>
+                <th>Meta del Catálogo</th>
+                <th>Exigido</th>
+                <th>Ponderación</th>
+                <th>Tope</th>
+                <th class="text-end pe-4">Acción</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for am in asignaciones_meta %}
+              <tr>
+                <td class="ps-4 fw-bold">{{ am.trimestre.codigo }}</td>
+                <td>{{ am.funcionario.perfil.delegacion.nombre|default:"-" }}</td>
+                <td>{{ am.funcionario.get_full_name|default:am.funcionario.username }}</td>
+                <td>{{ am.catalogo_meta.codigo }} · {{ am.catalogo_meta.nombre }}</td>
+                <td>{{ am.cantidad_exigida }}</td>
+                <td><strong>{{ am.ponderacion }}%</strong></td>
+                <td>{{ am.tope_cumplimiento }}%</td>
+                <td class="text-end pe-4">
+                  <a href="{% url 'principal:catalogo_editar' 'asignaciones-meta' am.id %}" class="btn btn-sm btn-outline-primary">Editar</a>
+                </td>
+              </tr>
+              {% empty %}
+              <tr><td colspan="8" class="text-center p-4 text-muted">Aún no hay metas asignadas individualmente por trimestre.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3. TRIMESTRES / PERÍODOS -->
+    <div class="tab-pane fade {% if tab_activo == 'periodos' %}show active{% endif %}" id="tab-periodos" role="tabpanel">
+      <div class="card shadow-sm border-0 rounded-4">
+        <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center border-bottom">
+          <h6 class="mb-0 fw-bold">Trimestres de Evaluación</h6>
+          <a href="{% url 'principal:catalogo_crear' 'trimestres' %}" class="btn btn-sm btn-danger fw-bold" style="background-color: #ad0007;">+ Nuevo Trimestre</a>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0 small">
+            <thead class="table-light">
+              <tr>
+                <th class="ps-4">Código</th>
+                <th>Nombre</th>
+                <th>Inicio / Término</th>
+                <th>Días Computables</th>
+                <th>Tope Máx.</th>
+                <th>Estado</th>
+                <th class="text-end pe-4">Acciones</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for t in trimestres %}
+              <tr>
+                <td class="ps-4 fw-bold">{{ t.codigo }}</td>
+                <td>{{ t.nombre }}</td>
+                <td>{{ t.fecha_inicio|date:"d/m/Y" }} — {{ t.fecha_termino|date:"d/m/Y" }}</td>
+                <td>{{ t.dias_computables }} días</td>
+                <td>{{ t.tope_maximo_porcentaje }}%</td>
+                <td>
+                  {% if t.cerrado %}
+                    <span class="badge bg-secondary">Cerrado</span>
+                  {% else %}
+                    <span class="badge bg-success">Abierto</span>
+                  {% endif %}
+                </td>
+                <td class="text-end pe-4 text-nowrap">
+                  <div class="d-inline-flex gap-1">
+                    <a href="{% url 'principal:catalogo_editar' 'trimestres' t.id %}" class="btn btn-sm btn-outline-primary">Editar</a>
+                    <form method="post" action="{% url 'principal:catalogo_accion' 'trimestres' t.id %}" class="m-0">
+                      {% csrf_token %}
+                      <button type="submit" class="btn btn-sm {% if t.cerrado %}btn-outline-success{% else %}btn-outline-warning{% endif %}">
+                        {% if t.cerrado %}Reabrir{% else %}Cerrar{% endif %}
+                      </button>
+                    </form>
+                  </div>
+                </td>
+              </tr>
+              {% empty %}
+              <tr><td colspan="7" class="text-center p-4 text-muted">No hay trimestres configurados.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

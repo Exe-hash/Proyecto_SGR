@@ -38,9 +38,23 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         hoy = timezone.localdate()
 
-        # 1. Roles base
+        # 1. Roles base (migra 'Supervisor' -> 'Delegado' sin duplicar)
         g_func, _ = Group.objects.get_or_create(name="Funcionario")
-        g_sup, _ = Group.objects.get_or_create(name="Supervisor")
+        g_sup_antiguo = Group.objects.filter(name="Supervisor").first()
+        g_deleg = Group.objects.filter(name="Delegado").first()
+        if g_sup_antiguo:
+            if g_deleg is None:
+                g_sup_antiguo.name = "Delegado"
+                g_sup_antiguo.save(update_fields=["name"])
+                g_deleg = g_sup_antiguo
+            else:
+                for usr in g_sup_antiguo.user_set.all():
+                    usr.groups.add(g_deleg)
+                    usr.groups.remove(g_sup_antiguo)
+                g_sup_antiguo.delete()
+        if g_deleg is None:
+            g_deleg, _ = Group.objects.get_or_create(name="Delegado")
+        g_coord, _ = Group.objects.get_or_create(name="Coordinador")
         g_admin, _ = Group.objects.get_or_create(name="Administrador")
 
         # 2. Delegaciones y territorios
@@ -61,8 +75,20 @@ class Command(BaseCommand):
             nombre="Trabajador Social",
             defaults={"es_area_social": True, "meta_minima_porcentaje": 80, "activo": True},
         )
-        c_sup, _ = Cargo.objects.get_or_create(
-            nombre="Supervisor Territorial",
+        c_del = Cargo.objects.filter(nombre="Delegado Territorial").first()
+        if c_del is None:
+            c_sup_antiguo = Cargo.objects.filter(nombre="Supervisor Territorial").first()
+            if c_sup_antiguo:
+                c_sup_antiguo.nombre = "Delegado Territorial"
+                c_sup_antiguo.save(update_fields=["nombre"])
+                c_del = c_sup_antiguo
+            else:
+                c_del, _ = Cargo.objects.get_or_create(
+                    nombre="Delegado Territorial",
+                    defaults={"es_area_social": False, "meta_minima_porcentaje": 80, "activo": True},
+                )
+        c_coord, _ = Cargo.objects.get_or_create(
+            nombre="Coordinador Comunal",
             defaults={"es_area_social": False, "meta_minima_porcentaje": 80, "activo": True},
         )
 
@@ -82,8 +108,9 @@ class Command(BaseCommand):
             )
             return u
 
-        crear_usr("admin_demo", "Administrador", "SGR", "admin.demo@laserena.cl", g_admin, del_antena, c_sup)
-        sup_antena = crear_usr("sup_antena", "Camila", "Contreras", "sup.antena@laserena.cl", g_sup, del_antena, c_sup)
+        crear_usr("admin_demo", "Administrador", "SGR", "admin.demo@laserena.cl", g_admin, del_antena, c_del)
+        crear_usr("coord_demo", "Sofía", "Méndez", "coord.demo@laserena.cl", g_coord, del_antena, c_coord)
+        sup_antena = crear_usr("sup_antena", "Camila", "Contreras", "sup.antena@laserena.cl", g_deleg, del_antena, c_del)
         gestor = crear_usr("gestor_demo", "Matías", "Rojas", "gestor.demo@laserena.cl", g_func, del_antena, c_gestor)
         social = crear_usr("social_demo", "Valentina", "Pizarro", "social.demo@laserena.cl", g_func, del_antena, c_social)
         crear_usr("nuevo_temporal", "Diego", "Araya", "temporal.demo@laserena.cl", g_func, del_comp, c_gestor, clave_temp=True)
@@ -297,7 +324,8 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS("Datos demo cargados correctamente (clave común: DemoSGR2026!)."))
         self.stdout.write("  - Administrador : admin_demo")
-        self.stdout.write("  - Supervisor    : sup_antena")
+        self.stdout.write("  - Coordinador   : coord_demo (coord.demo@laserena.cl)")
+        self.stdout.write("  - Delegado      : sup_antena")
         self.stdout.write("  - Funcionario   : gestor_demo")
         self.stdout.write("  - Área Social   : social_demo")
         self.stdout.write("  - Clave temporal: nuevo_temporal (forzará cambio de clave al entrar)")

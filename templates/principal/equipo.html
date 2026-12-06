@@ -27,23 +27,29 @@
       </form>
       {% endif %}
 
+      <a href="{% url 'principal:exportar_informe_equipo' %}{% if filtro_deleg %}?delegacion_id={{ filtro_deleg }}{% endif %}" class="btn btn-sm btn-outline-dark fw-bold">
+        Exportar Informe CSV
+      </a>
+
+      {% if puede_gestionar_equipo %}
       <button type="button" class="btn btn-sm btn-outline-secondary fw-bold" data-bs-toggle="modal" data-bs-target="#modalAusencia">
-        ＋ Informar Ausencia
+        + Informar Ausencia
       </button>
       <button type="button" class="btn btn-sm btn-danger fw-bold" style="background-color: #ad0007;" data-bs-toggle="modal" data-bs-target="#modalAjuste">
-        ＋ Felicitación / Reclamo
+        + Felicitación / Reclamo
       </button>
+      {% endif %}
     </div>
   </div>
 
 
-  <div class="row g-4 mb-4">
-    <div class="col-md-3">
-      <div class="card shadow-sm border-0 rounded-4 h-100 p-4">
-        <h6 class="text-muted fw-bold mb-2">Semáforo de Delegación</h6>
-        <div class="d-flex align-items-baseline gap-2">
-          <h2 class="display-5 fw-bold mb-0">{{ avance_global }}%</h2>
-          <span class="badge {{ semaforo_global.badge }}">{{ semaforo_global.estado }}</span>
+  <div class="row row-cols-1 row-cols-sm-2 row-cols-xl-4 g-4 align-items-stretch mb-4">
+    <div class="col">
+      <div class="card shadow-sm border-0 rounded-4 h-100 d-flex flex-column equipo-kpi-card">
+        <h6 class="equipo-kpi-title">Semáforo de Delegación</h6>
+        <div class="d-flex align-items-center justify-content-between gap-2 my-auto">
+          <span class="equipo-kpi-value text-dark">{{ avance_global }}%</span>
+          <span class="badge {{ semaforo_global.badge }} px-2 py-1">{{ semaforo_global.estado }}</span>
         </div>
         <div class="progress mt-3" style="height: 8px;">
           <div class="progress-bar {{ semaforo_global.bar }}" style="width: {{ barra_global }}%;"></div>
@@ -51,41 +57,43 @@
       </div>
     </div>
 
-    <div class="col-md-3">
-      <div class="card shadow-sm border-0 rounded-4 h-100 p-4">
-        <h6 class="text-muted fw-bold mb-2">Evidencias Aprobadas</h6>
-        <h2 class="display-5 fw-bold text-success mb-1">{{ total_aprobadas }}</h2>
-        <small class="text-muted">{{ total_puntaje_valido }} con puntaje válido</small>
+    <div class="col">
+      <div class="card shadow-sm border-0 rounded-4 h-100 d-flex flex-column equipo-kpi-card">
+        <h6 class="equipo-kpi-title">Evidencias Aprobadas</h6>
+        <div class="my-auto">
+          <span class="equipo-kpi-value text-success">{{ total_aprobadas }}</span>
+        </div>
+        <span class="equipo-kpi-sub mt-3">{{ total_puntaje_valido }} con puntaje válido</span>
       </div>
     </div>
 
-    <div class="col-md-3">
-      <div class="card shadow-sm border-0 rounded-4 h-100 p-4">
-        <h6 class="text-muted fw-bold mb-2">Actividad y Revisión</h6>
-        <div class="d-flex justify-content-between mt-2">
+    <div class="col">
+      <div class="card shadow-sm border-0 rounded-4 h-100 d-flex flex-column equipo-kpi-card">
+        <h6 class="equipo-kpi-title">Actividad y Revisión</h6>
+        <div class="equipo-kpi-split my-auto">
           <div>
-            <h3 class="fw-bold mb-0">{{ total_general }}</h3>
-            <small class="text-muted">Registradas</small>
+            <span class="equipo-kpi-value text-dark">{{ total_general }}</span>
+            <span class="equipo-kpi-sub">Registradas</span>
           </div>
           <div>
-            <h3 class="fw-bold mb-0 text-warning">{{ total_revision }}</h3>
-            <small class="text-muted">Pendientes</small>
+            <span class="equipo-kpi-value text-warning">{{ total_revision }}</span>
+            <span class="equipo-kpi-sub">Pendientes</span>
           </div>
         </div>
       </div>
     </div>
 
-    <div class="col-md-3">
-      <div class="card shadow-sm border-0 rounded-4 h-100 p-4">
-        <h6 class="text-muted fw-bold mb-2">Tubos del Período</h6>
-        <div class="d-flex justify-content-between mt-2">
+    <div class="col">
+      <div class="card shadow-sm border-0 rounded-4 h-100 d-flex flex-column equipo-kpi-card">
+        <h6 class="equipo-kpi-title">Tubos del Período</h6>
+        <div class="equipo-kpi-split my-auto">
           <div>
-            <h3 class="fw-bold mb-0 text-primary">{{ total_compromisos }}</h3>
-            <small class="text-muted">Compromisos</small>
+            <span class="equipo-kpi-value text-primary">{{ total_compromisos }}</span>
+            <span class="equipo-kpi-sub">Compromisos</span>
           </div>
           <div>
-            <h3 class="fw-bold mb-0 text-dark">{{ total_cartas }}</h3>
-            <small class="text-muted">Cartas</small>
+            <span class="equipo-kpi-value text-dark">{{ total_cartas }}</span>
+            <span class="equipo-kpi-sub">Cartas</span>
           </div>
         </div>
       </div>
@@ -93,29 +101,29 @@
   </div>
 
 
-  <div class="row g-4 mb-4">
-    <div class="col-lg-6">
+  <div class="row row-cols-1 row-cols-lg-2 g-4 mb-4">
+    <div class="col">
       <div class="card shadow-sm border-0 rounded-4 p-3 h-100">
         <h6 class="fw-bold mb-3">Semáforo de Cumplimiento por Funcionario (%)</h6>
-        <div style="height: 240px;"><canvas id="chartEquipoSemaforo"></canvas></div>
+        <div style="position: relative; height: 240px;"><canvas id="chartEquipoSemaforo"></canvas></div>
       </div>
     </div>
-    <div class="col-lg-6">
+    <div class="col">
       <div class="card shadow-sm border-0 rounded-4 p-3 h-100">
         <h6 class="fw-bold mb-3">Carga de Trabajo (Registradas vs Aprobadas Válidas)</h6>
-        <div style="height: 240px;"><canvas id="chartEquipoCarga"></canvas></div>
+        <div style="position: relative; height: 240px;"><canvas id="chartEquipoCarga"></canvas></div>
       </div>
     </div>
-    <div class="col-lg-7">
+    <div class="col">
       <div class="card shadow-sm border-0 rounded-4 p-3 h-100">
         <h6 class="fw-bold mb-3">Tendencia Mensual de Evidencias</h6>
-        <div style="height: 230px;"><canvas id="chartEquipoTendencia"></canvas></div>
+        <div style="position: relative; height: 240px;"><canvas id="chartEquipoTendencia"></canvas></div>
       </div>
     </div>
-    <div class="col-lg-5">
+    <div class="col">
       <div class="card shadow-sm border-0 rounded-4 p-3 h-100">
         <h6 class="fw-bold mb-3">Estado de Compromisos en el Tubo</h6>
-        <div style="height: 230px;"><canvas id="chartEquipoCompromisos"></canvas></div>
+        <div style="position: relative; height: 240px;"><canvas id="chartEquipoCompromisos"></canvas></div>
       </div>
     </div>
   </div>
