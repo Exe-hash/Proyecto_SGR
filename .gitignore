@@ -9,3 +9,5 @@ db.sqlite3-journal
 media/
 staticfiles/
 *.log
+
+PLAN_CAMBIOS_SGR.md

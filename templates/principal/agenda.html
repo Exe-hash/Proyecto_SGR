@@ -121,12 +121,27 @@
 
 {% if tab_activo == 'seguimiento' %}
 
+{% if total_vencidos or total_proximos_vencer %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  {% if total_vencidos %}
+    <span class="badge bg-danger px-3 py-2">
+      Vencidos sin cierre: {{ total_vencidos }}
+    </span>
+  {% endif %}
+  {% if total_proximos_vencer %}
+    <span class="badge bg-warning text-dark px-3 py-2">
+      Próximos a vencer (≤ 3 días): {{ total_proximos_vencer }}
+    </span>
+  {% endif %}
+</div>
+{% endif %}
+
 <section class="board" aria-label="Compromisos por estado">
   <div class="board-column pendiente" data-board-column="Pendiente">
     <h2><i></i>Pendiente <span data-count></span></h2>
     <div class="board-cards">
       {% for c in compromisos_reales %}
-        {% if c.estado == 'Pendiente' %}
+        {% if c.estado == 'Pendiente' or c.estado == 'Vencido' %}
           {% include 'principal/componentes/compromiso.html' %}
         {% endif %}
       {% endfor %}
@@ -179,12 +194,14 @@
     <p>Código: <strong id="detail-code"></strong></p>
     <input type="hidden" name="codigo" id="hidden-detail-code">
 
+    <div id="drawer-deadline-alert" class="alert py-2 small d-none"></div>
     <div id="drawer-readonly-alert" class="alert alert-warning py-2 small d-none"></div>
 
     <label>Estado Actual
       <select id="detail-state" name="nuevo_estado">
         <option value="Pendiente">Pendiente</option>
         <option value="En proceso">En proceso</option>
+        <option value="Vencido" hidden>Vencido</option>
         <option value="Completado" {% if not puede_resolver_tubo %}disabled{% endif %}>
           Completado{% if not puede_resolver_tubo %} (solo Supervisor){% endif %}
         </option>
@@ -588,6 +605,7 @@ document.addEventListener("DOMContentLoaded", function () {
     const commentInput = document.getElementById("drawer-comment");
     const submitBtn = document.getElementById("add-comment");
     const readonlyAlert = document.getElementById("drawer-readonly-alert");
+    const deadlineAlert = document.getElementById("drawer-deadline-alert");
     const editHint = document.getElementById("drawer-edit-hint");
     const formDrawer = drawer.querySelector("form");
 
@@ -595,7 +613,8 @@ document.addEventListener("DOMContentLoaded", function () {
       "Pendiente": { bg: "#fef3c7", text: "#92400e" },
       "En proceso": { bg: "#dbeafe", text: "#1e40af" },
       "Completado": { bg: "#dcfce3", text: "#166534" },
-      "Rechazado": { bg: "#fee2e2", text: "#991b1b" }
+      "Rechazado": { bg: "#fee2e2", text: "#991b1b" },
+      "Vencido": { bg: "#fee2e2", text: "#991b1b" }
     };
 
     function actualizarColorSelect() {
@@ -632,6 +651,21 @@ document.addEventListener("DOMContentLoaded", function () {
         commentInput.disabled = !editable;
         submitBtn.disabled = !editable;
         editHint.style.display = editable ? "block" : "none";
+
+        if (deadlineAlert) {
+          const alertaPlazo = this.dataset.alertaPlazo || "";
+          const etiquetaPlazo = this.dataset.etiquetaPlazo || "";
+          if (alertaPlazo === "vencido") {
+            deadlineAlert.className = "alert alert-danger py-2 small";
+            deadlineAlert.textContent = etiquetaPlazo || "Compromiso vencido sin cierre.";
+          } else if (alertaPlazo === "proximo") {
+            deadlineAlert.className = "alert alert-warning py-2 small";
+            deadlineAlert.textContent = etiquetaPlazo || "Compromiso próximo a vencer.";
+          } else {
+            deadlineAlert.className = "alert py-2 small d-none";
+            deadlineAlert.textContent = "";
+          }
+        }
 
         if (bloqueado) {
           readonlyAlert.textContent = "Este compromiso está aprobado o completado y no permite modificaciones.";

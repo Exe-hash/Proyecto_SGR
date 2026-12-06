@@ -1823,3 +1823,64 @@ textarea:focus-visible {
   color: #9e0b0f;
   border-color: #ffffff;
 }
+
+/* =========================================================
+   BLOQUE 1: Grilla uniforme /panel/ y alertas en el Tubo
+   ========================================================= */
+.panel-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.5rem;
+  align-items: stretch;
+  margin-bottom: 1.5rem;
+}
+
+.panel-card {
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel-chart-wrap {
+  position: relative;
+  width: 100%;
+  height: 240px;
+  flex: 1 1 auto;
+}
+
+@media (max-width: 991.98px) {
+  .panel-cards-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.commitment-card--vencido {
+  border-left: 5px solid #dc3545;
+  border-top: 1px solid #f5c2c7;
+  border-right: 1px solid #f5c2c7;
+  border-bottom: 1px solid #f5c2c7;
+  background: #fff5f5;
+}
+
+.commitment-card--proximo {
+  border-left: 5px solid #f59e0b;
+  border-top: 1px solid #ffecb5;
+  border-right: 1px solid #ffecb5;
+  border-bottom: 1px solid #ffecb5;
+  background: #fffbeb;
+}
+
+.commitment-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.history-entry--estado {
+  background: #f8fafc;
+  border-left: 3px solid #ad0007;
+  padding: 6px 8px;
+  border-radius: 4px;
+}

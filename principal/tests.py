@@ -1,12 +1,14 @@
+from io import StringIO
 import shutil
 import tempfile
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.contrib.auth.models import Group, User
 from django.core import mail
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -20,12 +22,15 @@ from principal.models import (
     Ausencia,
     Cargo,
     CartaOficinaPartes,
+    CasoSocial,
     CatalogoMeta,
     Compromiso,
     Delegacion,
     Dirigencia,
     Evidencia,
+    GestionSocial,
     JuntaVecinos,
+    Observacion,
     PerfilUsuario,
     SubtipoAtencion,
     Territorio,
@@ -732,3 +737,342 @@ class MetasAusenciasYCorreoTests(BaseSGRTestCase):
         resp_panel = self.client.get(reverse("principal:panel"))
         self.assertEqual(resp_panel.status_code, 200)
         self.assertContains(resp_panel, "120")
+
+
+class Bloque1PanelYTuboTests(BaseSGRTestCase):
+    def test_panel_usa_grilla_uniforme_de_3_columnas_y_graficos_controlados(self):
+        self.client.force_login(self.func1)
+        resp = self.client.get(reverse("principal:panel"))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+
+        self.assertEqual(html.count('class="panel-cards-grid"'), 2)
+        self.assertEqual(html.count('class="panel-chart-wrap"'), 3)
+        self.assertEqual(html.count("maintainAspectRatio: false"), 3)
+        self.assertNotIn("col-lg-5", html)
+        self.assertNotIn("col-lg-3", html)
+
+    def test_aprobar_evidencia_sincroniza_compromiso_a_completado_y_registra_historial(self):
+        comp = Compromiso.objects.create(
+            codigo="COM-SYNC-EV",
+            titulo="Reparación vereda sector Antena",
+            territorio=self.deleg_a,
+            sector=self.terr_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Pendiente",
+            area="Gestión territorial",
+            solicitante="Juan Pérez",
+            fecha=self.hoy,
+            plazo=self.hoy.isoformat(),
+            fecha_limite=self.hoy,
+        )
+        ev = Evidencia.objects.create(
+            codigo="EVI-SYNC-01",
+            funcionario=self.func1,
+            estado="Pendiente",
+            fecha_registro=self.hoy,
+            item_medir="Atención territorial",
+            solicitud="Reparación vereda",
+            accion="Ejecutada en terreno",
+            contacto_nombre="Juan Pérez",
+            contacto_telefono="+56912345678",
+            compromiso_vinculado=comp,
+        )
+
+        self.client.force_login(self.sup_a)
+        resp = self.client.post(
+            reverse("principal:verificacion"),
+            {
+                "tipo_registro": "evidencia",
+                "registro_id": ev.id,
+                "nuevo_estado": "Aprobada",
+                "observacion": "Trabajo verificado en terreno",
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+
+        ev.refresh_from_db()
+        comp.refresh_from_db()
+        self.assertEqual(ev.estado, "Aprobada")
+        self.assertEqual(comp.estado, "Completado")
+
+        obs = comp.observaciones.first()
+        self.assertIsNotNone(obs)
+        self.assertEqual(obs.autor, self.sup_a)
+        self.assertEqual(obs.revisor, self.sup_a)
+        self.assertIn("Pendiente → Completado", obs.texto)
+        self.assertIn("EVI-SYNC-01", obs.texto)
+        self.assertIn("Trabajo verificado en terreno", obs.texto)
+
+    def test_aprobar_gestion_social_sincroniza_compromiso_derivado_a_completado(self):
+        caso = CasoSocial.objects.create(
+            rut="16.543.210-4",
+            usuario_nombre="Rosa Silva",
+            telefono="+56933334444",
+            delegacion=self.deleg_a,
+            funcionario=self.func1,
+        )
+        comp = Compromiso.objects.create(
+            codigo="COM-SYNC-SOC",
+            titulo="Derivación Social: Rosa Silva",
+            territorio=self.deleg_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Pendiente",
+            area="Área Social",
+            solicitante="Rosa Silva",
+            fecha=self.hoy,
+            plazo="Por definir",
+            fecha_limite=self.hoy,
+        )
+        gestion = GestionSocial.objects.create(
+            caso=caso,
+            sub_atencion="Orientación Social",
+            accion_realizada="Entrega beneficio",
+            fecha_ejecucion=self.hoy,
+            detalle_accion="Entrega de canasta familiar",
+            evidencia_codigo="SOC-G1",
+            validacion="Pendiente",
+            derivar_agenda=True,
+            compromiso_derivado=comp,
+        )
+
+        self.client.force_login(self.sup_a)
+        resp = self.client.post(
+            reverse("principal:verificacion"),
+            {
+                "tipo_registro": "social",
+                "registro_id": gestion.id,
+                "nuevo_estado": "Aprobada",
+                "observacion": "Respaldo social conforme",
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+
+        gestion.refresh_from_db()
+        comp.refresh_from_db()
+        self.assertEqual(gestion.validacion, "Aprobada")
+        self.assertEqual(comp.estado, "Completado")
+
+        obs = comp.observaciones.first()
+        self.assertIsNotNone(obs)
+        self.assertIn("Pendiente → Completado", obs.texto)
+        self.assertIn("SOC-G1", obs.texto)
+
+    def test_comando_sincronizar_compromisos_aprobados_dry_run_e_idempotente(self):
+        comp_ev = Compromiso.objects.create(
+            codigo="COM-FIX-EV",
+            titulo="Pegado con evidencia aprobada",
+            territorio=self.deleg_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Pendiente",
+            area="Gestión territorial",
+            solicitante="Vecino 1",
+            fecha=self.hoy,
+            plazo="Hoy",
+        )
+        Evidencia.objects.create(
+            codigo="EVI-FIX-01",
+            funcionario=self.func1,
+            estado="Aprobada",
+            revisor=self.sup_a,
+            fecha_registro=self.hoy,
+            item_medir="Atención",
+            solicitud="Solicitud",
+            accion="Acción",
+            contacto_nombre="Vecino 1",
+            contacto_telefono="+56911112222",
+            compromiso_vinculado=comp_ev,
+        )
+
+        caso = CasoSocial.objects.create(
+            rut="17.222.333-9",
+            usuario_nombre="Pedro Campos",
+            telefono="+56955556666",
+            delegacion=self.deleg_a,
+            funcionario=self.func1,
+        )
+        comp_soc = Compromiso.objects.create(
+            codigo="COM-FIX-SOC",
+            titulo="Pegado con gestión aprobada",
+            territorio=self.deleg_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="En proceso",
+            area="Área Social",
+            solicitante="Pedro Campos",
+            fecha=self.hoy,
+            plazo="Hoy",
+        )
+        GestionSocial.objects.create(
+            caso=caso,
+            sub_atencion="Visita domiciliaria",
+            accion_realizada="Informe social",
+            fecha_ejecucion=self.hoy,
+            detalle_accion="Informe emitido",
+            evidencia_codigo="SOC-FIX-1",
+            validacion="Aprobada",
+            revisor=self.sup_a,
+            derivar_agenda=True,
+            compromiso_derivado=comp_soc,
+        )
+
+        comp_pendiente = Compromiso.objects.create(
+            codigo="COM-PEND-NORMAL",
+            titulo="Pendiente real sin aprobar",
+            territorio=self.deleg_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Pendiente",
+            area="Gestión territorial",
+            solicitante="Vecino 2",
+            fecha=self.hoy,
+            plazo="5 días",
+        )
+
+        # Dry-run no debe modificar la BD
+        out_dry = StringIO()
+        call_command("sincronizar_compromisos_aprobados", "--dry-run", stdout=out_dry)
+        comp_ev.refresh_from_db()
+        comp_soc.refresh_from_db()
+        self.assertEqual(comp_ev.estado, "Pendiente")
+        self.assertEqual(comp_soc.estado, "En proceso")
+        self.assertIn("DRY-RUN", out_dry.getvalue())
+
+        # Ejecución real sincroniza los 2 desincronizados y respeta el pendiente normal
+        out_run = StringIO()
+        call_command("sincronizar_compromisos_aprobados", stdout=out_run)
+        comp_ev.refresh_from_db()
+        comp_soc.refresh_from_db()
+        comp_pendiente.refresh_from_db()
+
+        self.assertEqual(comp_ev.estado, "Completado")
+        self.assertEqual(comp_soc.estado, "Completado")
+        self.assertEqual(comp_pendiente.estado, "Pendiente")
+        self.assertEqual(Observacion.objects.filter(compromiso=comp_ev).count(), 1)
+        self.assertEqual(Observacion.objects.filter(compromiso=comp_soc).count(), 1)
+
+        # Segunda ejecución es idempotente y no duplica observaciones
+        out_idem = StringIO()
+        call_command("sincronizar_compromisos_aprobados", stdout=out_idem)
+        self.assertIn("No hay compromisos desincronizados", out_idem.getvalue())
+        self.assertEqual(Observacion.objects.filter(compromiso=comp_ev).count(), 1)
+        self.assertEqual(Observacion.objects.filter(compromiso=comp_soc).count(), 1)
+
+    def test_agenda_registra_historial_en_cada_cambio_de_estado(self):
+        comp = Compromiso.objects.create(
+            codigo="COM-HIST-01",
+            titulo="Seguimiento luminaria",
+            territorio=self.deleg_a,
+            sector=self.terr_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Pendiente",
+            area="Gestión territorial",
+            solicitante="Luis Morales",
+            fecha=self.hoy,
+            plazo="5 días",
+            fecha_limite=self.hoy + timedelta(days=5),
+        )
+
+        # Cambio de estado sin observación manual debe quedar registrado igualmente
+        self.client.force_login(self.func1)
+        self.client.post(
+            reverse("principal:agenda"),
+            {"codigo": comp.codigo, "nuevo_estado": "En proceso", "observacion": ""},
+        )
+        comp.refresh_from_db()
+        self.assertEqual(comp.estado, "En proceso")
+        obs1 = comp.observaciones.first()
+        self.assertIsNotNone(obs1)
+        self.assertEqual(obs1.autor, self.func1)
+        self.assertIn("Cambio de estado: Pendiente → En proceso.", obs1.texto)
+
+        # Supervisor cierra con observación manual
+        self.client.force_login(self.sup_a)
+        self.client.post(
+            reverse("principal:agenda"),
+            {"codigo": comp.codigo, "nuevo_estado": "Completado", "observacion": "Cierre validado"},
+        )
+        comp.refresh_from_db()
+        self.assertEqual(comp.estado, "Completado")
+        self.assertEqual(comp.observaciones.count(), 2)
+        obs2 = comp.observaciones.first()
+        self.assertEqual(obs2.autor, self.sup_a)
+        self.assertEqual(obs2.revisor, self.sup_a)
+        self.assertIn("Cambio de estado: En proceso → Completado.", obs2.texto)
+        self.assertIn("Cierre validado", obs2.texto)
+
+    def test_agenda_destaca_plazos_vencidos_y_proximos_a_vencer_excluyendo_cerrados(self):
+        Compromiso.objects.create(
+            codigo="COM-VENC-01",
+            titulo="Compromiso atrasado",
+            territorio=self.deleg_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Pendiente",
+            area="Gestión territorial",
+            solicitante="Vecino A",
+            fecha=self.hoy,
+            plazo="Atrasado",
+            fecha_limite=self.hoy - timedelta(days=2),
+        )
+        Compromiso.objects.create(
+            codigo="COM-PROX-01",
+            titulo="Compromiso por vencer",
+            territorio=self.deleg_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="En proceso",
+            area="Gestión territorial",
+            solicitante="Vecino B",
+            fecha=self.hoy,
+            plazo="2 días",
+            fecha_limite=self.hoy + timedelta(days=2),
+        )
+        Compromiso.objects.create(
+            codigo="COM-OK-01",
+            titulo="Compromiso con holgura",
+            territorio=self.deleg_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Pendiente",
+            area="Gestión territorial",
+            solicitante="Vecino C",
+            fecha=self.hoy,
+            plazo="10 días",
+            fecha_limite=self.hoy + timedelta(days=10),
+        )
+        Compromiso.objects.create(
+            codigo="COM-CERR-01",
+            titulo="Compromiso ya cerrado con fecha pasada",
+            territorio=self.deleg_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Completado",
+            area="Gestión territorial",
+            solicitante="Vecino D",
+            fecha=self.hoy,
+            plazo="Cerrado",
+            fecha_limite=self.hoy - timedelta(days=5),
+        )
+
+        self.client.force_login(self.func1)
+        resp = self.client.get(reverse("principal:agenda"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["total_vencidos"], 1)
+        self.assertEqual(resp.context["total_proximos_vencer"], 1)
+
+        por_codigo = {c.codigo: c for c in resp.context["compromisos_reales"]}
+        self.assertEqual(por_codigo["COM-VENC-01"].alerta_plazo_ui, "vencido")
+        self.assertEqual(por_codigo["COM-PROX-01"].alerta_plazo_ui, "proximo")
+        self.assertEqual(por_codigo["COM-OK-01"].alerta_plazo_ui, "")
+        self.assertEqual(por_codigo["COM-CERR-01"].alerta_plazo_ui, "")
+
+        html = resp.content.decode("utf-8")
+        self.assertIn("commitment-card--vencido", html)
+        self.assertIn("commitment-card--proximo", html)
+        self.assertIn("Vencido sin cierre", html)
+        self.assertIn("Próximo a vencer", html)

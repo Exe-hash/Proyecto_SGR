@@ -39,6 +39,7 @@ import os
 from django.core.exceptions import PermissionDenied, ValidationError
 from .models import AsignacionMeta, Hito, SubtipoAtencion, TipoAtencion
 from .reglas import (
+    ESTADOS_APROBADOS,
     LIMITE_DIARIO_ACTIVIDADES,
     contar_actividades_del_dia,
     es_registro_aprobado,
@@ -440,15 +441,60 @@ def actividades(request):
     )
 
 
+DIAS_PROXIMO_VENCER = 3
+
+
 def _compromiso_esta_bloqueado(compromiso):
-    """Un compromiso queda inmutable si está Completado o su evidencia origen ya fue Aprobada."""
+    """Un compromiso queda inmutable si está Completado o su evidencia/gestión social origen ya fue Aprobada."""
     if compromiso.estado == "Completado":
         return True
     try:
         ev_origen = compromiso.evidencia_origen
     except Evidencia.DoesNotExist:
         ev_origen = None
-    return bool(ev_origen and es_registro_aprobado(ev_origen.estado))
+    if ev_origen and es_registro_aprobado(ev_origen.estado):
+        return True
+    prefetched = getattr(compromiso, "_prefetched_objects_cache", {})
+    if "gestiones_sociales_origen" in prefetched:
+        return any(es_registro_aprobado(g.validacion) for g in compromiso.gestiones_sociales_origen.all())
+    return compromiso.gestiones_sociales_origen.filter(validacion__in=ESTADOS_APROBADOS).exists()
+
+
+def _sincronizar_compromiso_por_aprobacion(
+    compromiso,
+    actor,
+    origen_label: str,
+    observacion: str = "",
+    fecha_revision=None,
+) -> bool:
+    """
+    Sincroniza a 'Completado' un Compromiso vinculado cuando su Evidencia o GestionSocial
+    es aprobada, dejando trazabilidad del cambio en su historial de observaciones.
+    """
+    if not compromiso or compromiso.estado == "Completado":
+        return False
+
+    estado_anterior = compromiso.estado
+    compromiso.estado = "Completado"
+    compromiso.save(update_fields=["estado", "actualizado_en"])
+
+    obs_limpia = (observacion or "").strip()
+    texto_historial = (
+        f"Cambio de estado: {estado_anterior} → Completado "
+        f"(sincronización automática por aprobación de {origen_label})."
+    )
+    if obs_limpia:
+        texto_historial = f"{texto_historial} Observación: {obs_limpia}"
+
+    autor_registro = actor or compromiso.responsable
+    Observacion.objects.create(
+        compromiso=compromiso,
+        autor=autor_registro,
+        revisor=actor,
+        fecha_revision=fecha_revision or timezone.now(),
+        texto=texto_historial,
+    )
+    return True
 
 
 @requiere_roles("Funcionario", "Supervisor", "Administrador")
@@ -504,17 +550,39 @@ def agenda(request):
             )
             return redirect("principal:agenda")
 
-        compromiso.estado = nuevo_estado
-        compromiso.save(update_fields=["estado", "actualizado_en"])
+        estado_anterior = compromiso.estado
+        cambio_estado = estado_anterior != nuevo_estado
 
-        if nuevo_texto:
+        if cambio_estado:
+            compromiso.estado = nuevo_estado
+            compromiso.save(update_fields=["estado", "actualizado_en"])
+
+            texto_historial = f"Cambio de estado: {estado_anterior} → {nuevo_estado}."
+            if nuevo_texto:
+                texto_historial = f"{texto_historial} Observación: {nuevo_texto}"
+
+            es_cierre = nuevo_estado in ("Completado", "Rechazado")
+            Observacion.objects.create(
+                compromiso=compromiso,
+                autor=request.user,
+                revisor=request.user if es_cierre else None,
+                fecha_revision=timezone.now() if es_cierre else None,
+                texto=texto_historial,
+            )
+            messages.success(
+                request,
+                f"Compromiso {compromiso.codigo} actualizado de '{estado_anterior}' a '{nuevo_estado}'.",
+            )
+        elif nuevo_texto:
             Observacion.objects.create(
                 compromiso=compromiso,
                 autor=request.user,
                 texto=nuevo_texto,
             )
+            messages.success(request, f"Observación registrada en el compromiso {compromiso.codigo}.")
+        else:
+            messages.info(request, f"No se registraron cambios en el compromiso {compromiso.codigo}.")
 
-        messages.success(request, f"Compromiso {compromiso.codigo} actualizado a '{nuevo_estado}'.")
         return redirect("principal:agenda")
 
 
@@ -544,7 +612,7 @@ def agenda(request):
     compromisos_qs = (
         Compromiso.objects.filter(fecha__range=(fecha_desde, fecha_hasta))
         .select_related("territorio", "sector", "vecino", "responsable", "creado_por", "evidencia_origen")
-        .prefetch_related("observaciones__autor")
+        .prefetch_related("observaciones__autor", "gestiones_sociales_origen")
         .order_by("-fecha", "-id")
     )
     cartas_qs = (
@@ -581,6 +649,9 @@ def agenda(request):
             cartas_qs = cartas_qs.filter(estado=filtro_estado)
 
 
+    hoy = timezone.localdate()
+    total_vencidos = 0
+    total_proximos_vencer = 0
     compromisos_reales = []
     for c in compromisos_qs:
         bloqueado = _compromiso_esta_bloqueado(c)
@@ -588,6 +659,32 @@ def agenda(request):
         c.esta_bloqueado_ui = bloqueado
         c.es_dueno_ui = es_dueno
         c.puede_editar_ui = (not bloqueado) and (es_dueno or puede_resolver_tubo)
+
+        alerta_plazo = ""
+        etiqueta_plazo = ""
+        if c.estado not in ("Completado", "Rechazado"):
+            if c.estado == "Vencido" or (c.fecha_limite and c.fecha_limite < hoy):
+                alerta_plazo = "vencido"
+                dias_atraso = (hoy - c.fecha_limite).days if c.fecha_limite else None
+                if dias_atraso and dias_atraso > 0:
+                    etiqueta_plazo = f"Vencido sin cierre (hace {dias_atraso} día{'s' if dias_atraso != 1 else ''})"
+                else:
+                    etiqueta_plazo = "Vencido sin cierre"
+                total_vencidos += 1
+            elif c.fecha_limite:
+                dias_restantes = (c.fecha_limite - hoy).days
+                if 0 <= dias_restantes <= DIAS_PROXIMO_VENCER:
+                    alerta_plazo = "proximo"
+                    if dias_restantes == 0:
+                        etiqueta_plazo = "Próximo a vencer (vence hoy)"
+                    else:
+                        etiqueta_plazo = (
+                            f"Próximo a vencer (en {dias_restantes} día{'s' if dias_restantes != 1 else ''})"
+                        )
+                    total_proximos_vencer += 1
+
+        c.alerta_plazo_ui = alerta_plazo
+        c.etiqueta_plazo_ui = etiqueta_plazo
         compromisos_reales.append(c)
 
 
@@ -634,6 +731,8 @@ def agenda(request):
             "resumen_cartas": resumen_cartas,
             "total_seguimiento": total_seguimiento,
             "total_cartas": total_cartas_all,
+            "total_vencidos": total_vencidos,
+            "total_proximos_vencer": total_proximos_vencer,
             "funcionarios_filtro": funcionarios_qs,
             "territorios_filtro": territorios_qs,
             "delegaciones_filtro": Delegacion.objects.filter(activa=True),
@@ -960,7 +1059,7 @@ def verificacion(request):
 
         if tipo_registro == "social":
             gestion = get_object_or_404(
-                GestionSocial.objects.select_related("caso__funcionario__perfil"),
+                GestionSocial.objects.select_related("caso__funcionario__perfil", "compromiso_derivado"),
                 pk=registro_id,
             )
             try:
@@ -974,16 +1073,28 @@ def verificacion(request):
             gestion.fecha_revision = timezone.now()
             gestion.observacion_revision = observacion_txt
             gestion.save(update_fields=["validacion", "revisor", "fecha_revision", "observacion_revision"])
+
+            if es_registro_aprobado(nuevo_estado) and gestion.compromiso_derivado:
+                etiqueta_soc = gestion.evidencia_codigo or f"#{gestion.id}"
+                _sincronizar_compromiso_por_aprobacion(
+                    compromiso=gestion.compromiso_derivado,
+                    actor=request.user,
+                    origen_label=f"Gestión Social {etiqueta_soc}",
+                    observacion=observacion_txt,
+                    fecha_revision=gestion.fecha_revision,
+                )
+
             messages.success(
                 request,
                 f"Gestión social de {gestion.caso.rut} actualizada a '{nuevo_estado}'.",
             )
             return redirect("principal:verificacion")
 
+        evidencia_qs = Evidencia.objects.select_related("compromiso_vinculado")
         if registro_id.isdigit():
-            evidencia = get_object_or_404(Evidencia, pk=int(registro_id))
+            evidencia = get_object_or_404(evidencia_qs, pk=int(registro_id))
         else:
-            evidencia = get_object_or_404(Evidencia, codigo=codigo_evi)
+            evidencia = get_object_or_404(evidencia_qs, codigo=codigo_evi)
 
         try:
             validar_registro_editable(evidencia.estado, f"La evidencia {evidencia.codigo}")
@@ -999,6 +1110,16 @@ def verificacion(request):
         evidencia.save(
             update_fields=["estado", "revisor", "fecha_revision", "observacion_revision", "observacion"]
         )
+
+        if es_registro_aprobado(nuevo_estado) and evidencia.compromiso_vinculado:
+            _sincronizar_compromiso_por_aprobacion(
+                compromiso=evidencia.compromiso_vinculado,
+                actor=request.user,
+                origen_label=f"Evidencia {evidencia.codigo}",
+                observacion=observacion_txt,
+                fecha_revision=evidencia.fecha_revision,
+            )
+
         messages.success(request, f"Evidencia {evidencia.codigo} dictaminada como '{nuevo_estado}'.")
         return redirect("principal:verificacion")
 
@@ -1452,6 +1573,13 @@ def crear_caso_social(request):
             compromiso_derivado=compromiso_obj,
         )
 
+        if es_registro_aprobado(gestion.validacion) and gestion.compromiso_derivado:
+            _sincronizar_compromiso_por_aprobacion(
+                compromiso=gestion.compromiso_derivado,
+                actor=request.user,
+                origen_label=f"Gestión Social {gestion.evidencia_codigo or f'#{gestion.id}'}",
+            )
+
         motivos = motivos_sin_puntaje_gestion(gestion)
         if motivos:
             messages.warning(
@@ -1553,6 +1681,14 @@ def editar_caso_social(request):
             gestion.compromiso_derivado = _derivar_caso_a_agenda(request, caso, fecha_prog)
 
         gestion.save()
+        if es_registro_aprobado(gestion.validacion) and gestion.compromiso_derivado:
+            _sincronizar_compromiso_por_aprobacion(
+                compromiso=gestion.compromiso_derivado,
+                actor=request.user,
+                origen_label=f"Gestión Social {gestion.evidencia_codigo or f'#{gestion.id}'}",
+                observacion=gestion.observacion_revision,
+                fecha_revision=gestion.fecha_revision,
+            )
         messages.success(request, "Gestión actualizada correctamente.")
         return redirect("principal:area_social")
 
