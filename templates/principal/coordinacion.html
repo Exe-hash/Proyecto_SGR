@@ -12,16 +12,22 @@
     </div>
 
     <div class="d-flex flex-wrap gap-2 align-items-center">
-      <form method="get" class="d-flex gap-2">
+      <form method="get" class="d-flex flex-wrap gap-2 align-items-center">
         <input type="hidden" name="tab" value="{{ tab_activo }}">
-        <select name="delegacion_id" class="form-select form-select-sm" onchange="this.form.submit()">
+        <select name="delegacion_id" class="form-select form-select-sm w-auto" onchange="this.form.submit()">
           <option value="">Todas las delegaciones</option>
           {% for d in delegaciones %}
             <option value="{{ d.id }}" {% if filtro_deleg == d.id|stringformat:"s" %}selected{% endif %}>{{ d.nombre }}</option>
           {% endfor %}
         </select>
+        <select name="estado" class="form-select form-select-sm w-auto" onchange="this.form.submit()">
+          <option value="">Todos los estados</option>
+          {% for est in estados_semaforo %}
+            <option value="{{ est }}" {% if filtro_estado == est %}selected{% endif %}>{{ est }}</option>
+          {% endfor %}
+        </select>
       </form>
-      <a href="{% url 'principal:exportar_informe_equipo' %}{% if filtro_deleg %}?delegacion_id={{ filtro_deleg }}{% endif %}" class="btn btn-sm btn-danger fw-bold" style="background-color: #ad0007;">
+      <a href="{% url 'principal:exportar_informe_equipo' %}?periodo={{ periodo_activo.codigo }}{% if filtro_deleg %}&delegacion_id={{ filtro_deleg }}{% endif %}{% if filtro_estado %}&estado={{ filtro_estado|urlencode }}{% endif %}" class="btn btn-sm btn-danger fw-bold" style="background-color: #ad0007;">
         Exportar Informe CSV
       </a>
     </div>
@@ -56,7 +62,13 @@
               <h2 class="display-6 fw-bold mb-0">{{ avance_global }}%</h2>
               <span class="badge {{ semaforo_global.badge }}">{{ semaforo_global.estado }}</span>
             </div>
-            <div class="progress mt-3" style="height: 8px;">
+            <div class="d-flex justify-content-between small mt-2">
+              <span class="text-muted">Esperado: <strong>{{ meta_esperada_pct }}%</strong></span>
+              <span class="{% if diferencia_global_pct >= 0 %}text-success{% else %}text-danger{% endif %} fw-bold">
+                {% if diferencia_global_pct >= 0 %}+{% endif %}{{ diferencia_global_pct }}%
+              </span>
+            </div>
+            <div class="progress mt-2" style="height: 8px;">
               <div class="progress-bar {{ semaforo_global.bar }}" style="width: {{ barra_global }}%;"></div>
             </div>
           </div>
@@ -84,6 +96,41 @@
         </div>
       </div>
 
+      <!-- Bloque de Alertas Operativas Consolidadas -->
+      <div class="card shadow-sm border-0 rounded-4 mb-4 border-start border-4 {% if alertas_operativas.total_alertas %}border-danger{% else %}border-success{% endif %}">
+        <div class="card-body py-3">
+          <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+            <div>
+              <h6 class="fw-bold mb-0">Alertas Operativas Consolidadas</h6>
+              <small class="text-muted">
+                {{ dias_transcurridos }}/{{ dias_totales_periodo }} días hábiles transcurridos · Umbral inactividad: {{ alertas_operativas.umbral_dias_sin_ingreso }} días hábiles.
+              </small>
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+              <span class="badge {% if alertas_operativas.total_compromisos_vencidos %}bg-danger{% else %}bg-secondary{% endif %} px-2 py-1">
+                Compromisos vencidos: {{ alertas_operativas.total_compromisos_vencidos }}
+              </span>
+              <span class="badge {% if alertas_operativas.total_pendientes_verificacion %}bg-warning text-dark{% else %}bg-secondary{% endif %} px-2 py-1">
+                Pendientes de verificación: {{ alertas_operativas.total_pendientes_verificacion }}
+              </span>
+              <span class="badge {% if alertas_operativas.total_rezagados %}bg-danger{% else %}bg-success{% endif %} px-2 py-1">
+                Funcionarios rezagados: {{ alertas_operativas.total_rezagados }}
+              </span>
+            </div>
+          </div>
+          {% if alertas_operativas.funcionarios_rezagados %}
+          <div class="small border-top pt-2 mt-2">
+            <strong>Rezagados detectados:</strong>
+            {% for rz in alertas_operativas.funcionarios_rezagados %}
+              <span class="badge bg-light text-danger border border-danger me-1 mb-1">
+                {{ rz.nombre }} ({{ rz.delegacion }} · {{ rz.dias_sin_ingreso }} d. háb. sin ingreso)
+              </span>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+      </div>
+
       <div class="card shadow-sm border-0 rounded-4 mb-4">
         <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center border-bottom">
           <h6 class="mb-0 fw-bold">Resumen Comparativo por Delegación</h6>
@@ -96,10 +143,11 @@
                 <th class="ps-4">Delegación</th>
                 <th>Funcionarios</th>
                 <th>Avance Real</th>
+                <th>Esperado / Dif.</th>
                 <th>Semáforo</th>
                 <th>Aprobadas</th>
                 <th>Pendientes</th>
-                <th>Compromisos</th>
+                <th>Alertas (Venc. / Rez.)</th>
                 <th class="text-end pe-4">Detalle</th>
               </tr>
             </thead>
@@ -109,16 +157,25 @@
                 <td class="ps-4 fw-bold">{{ d.nombre }}</td>
                 <td>{{ d.cantidad_funcionarios }}</td>
                 <td><strong>{{ d.avance_global }}%</strong></td>
+                <td>
+                  {{ d.meta_esperada_pct }}%
+                  <span class="{% if d.diferencia_global_pct >= 0 %}text-success{% else %}text-danger{% endif %} fw-bold">
+                    ({% if d.diferencia_global_pct >= 0 %}+{% endif %}{{ d.diferencia_global_pct }}%)
+                  </span>
+                </td>
                 <td><span class="badge {{ d.semaforo_global.badge }}">{{ d.semaforo_global.estado }}</span></td>
                 <td>{{ d.total_aprobadas }}</td>
                 <td>{{ d.total_revision }}</td>
-                <td>{{ d.total_compromisos }}</td>
+                <td>
+                  <span class="badge {% if d.total_compromisos_vencidos %}bg-danger{% else %}bg-light text-dark border{% endif %}">{{ d.total_compromisos_vencidos }} venc.</span>
+                  <span class="badge {% if d.total_rezagados %}bg-warning text-dark{% else %}bg-light text-dark border{% endif %}">{{ d.total_rezagados }} rez.</span>
+                </td>
                 <td class="text-end pe-4">
                   <a href="{% url 'principal:equipo' %}?delegacion_id={{ d.id }}" class="btn btn-sm btn-outline-primary">Ver Equipo</a>
                 </td>
               </tr>
               {% empty %}
-              <tr><td colspan="8" class="text-center p-4 text-muted">No hay delegaciones activas registradas.</td></tr>
+              <tr><td colspan="9" class="text-center p-4 text-muted">No hay delegaciones activas registradas.</td></tr>
               {% endfor %}
             </tbody>
           </table>
@@ -302,7 +359,10 @@
                 <td class="ps-4 fw-bold">{{ t.codigo }}</td>
                 <td>{{ t.nombre }}</td>
                 <td>{{ t.fecha_inicio|date:"d/m/Y" }} — {{ t.fecha_termino|date:"d/m/Y" }}</td>
-                <td>{{ t.dias_computables }} días</td>
+                <td>
+                  {{ t.dias_computables }} días conf.
+                  <div class="text-muted">{{ t.dias_habiles_calculados }} hábiles en rango</div>
+                </td>
                 <td>{{ t.tope_maximo_porcentaje }}%</td>
                 <td>
                   {% if t.cerrado %}

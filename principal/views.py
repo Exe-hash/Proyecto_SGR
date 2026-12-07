@@ -38,7 +38,9 @@ from datetime import date
 
 import os
 from django.core.exceptions import PermissionDenied, ValidationError
-from .models import AsignacionMeta, Hito, SubtipoAtencion, TipoAtencion
+from django.core.paginator import Paginator
+from .auditoria import registrar_auditoria
+from .models import AsignacionMeta, Hito, RegistroAuditoria, SubtipoAtencion, TipoAtencion
 from .reglas import (
     ESTADOS_APROBADOS,
     LIMITE_DIARIO_ACTIVIDADES,
@@ -54,6 +56,7 @@ from .reglas import (
     validar_limite_diario,
     validar_registro_editable,
     validar_semana_abierta,
+    validar_trimestre_abierto,
     fecha_minima_semana_abierta,
     vincular_vecino_a_organizacion,
 )
@@ -65,6 +68,7 @@ from decimal import Decimal, InvalidOperation
 from .metricas import (
     calcular_resumen_equipo,
     calcular_resumen_funcionario,
+    contar_dias_habiles,
     enviar_notificacion_ajuste,
     resolver_trimestre_periodo,
 )
@@ -506,6 +510,15 @@ def _sincronizar_compromiso_por_aprobacion(
         fecha_revision=fecha_revision or timezone.now(),
         texto=texto_historial,
     )
+    registrar_auditoria(
+        usuario=actor,
+        accion="CAMBIO_ESTADO",
+        entidad="Compromiso",
+        objeto_id=compromiso.codigo,
+        valor_anterior={"estado": estado_anterior},
+        valor_nuevo={"estado": "Completado"},
+        observacion=texto_historial,
+    )
     return True
 
 
@@ -590,6 +603,15 @@ def agenda(request):
                 revisor=request.user,
                 fecha_revision=timezone.now(),
                 texto=texto_reasig,
+            )
+            registrar_auditoria(
+                usuario=request.user,
+                accion="REASIGNACION",
+                entidad="Compromiso",
+                objeto_id=compromiso.codigo,
+                valor_anterior={"responsable": anterior_nombre},
+                valor_nuevo={"responsable": nuevo_nombre},
+                observacion=motivo_reasig or texto_reasig,
             )
             messages.success(
                 request,
@@ -684,6 +706,15 @@ def agenda(request):
                 revisor=request.user if es_cierre else None,
                 fecha_revision=timezone.now() if es_cierre else None,
                 texto=texto_historial,
+            )
+            registrar_auditoria(
+                usuario=request.user,
+                accion="CAMBIO_ESTADO",
+                entidad="Compromiso",
+                objeto_id=compromiso.codigo,
+                valor_anterior={"estado": estado_anterior},
+                valor_nuevo={"estado": nuevo_estado},
+                observacion=nuevo_texto or texto_historial,
             )
             messages.success(
                 request,
@@ -1015,6 +1046,11 @@ def evidencias(request):
 
         try:
             validar_registro_editable(evidencia.estado, f"La evidencia {evidencia.codigo}")
+            validar_trimestre_abierto(
+                trimestre=evidencia.trimestre,
+                fecha_objetivo=evidencia.fecha_registro,
+                contexto=f"la edición de la evidencia {evidencia.codigo}",
+            )
         except ValidationError as exc:
             messages.error(request, " ".join(exc.messages))
             return redirect("principal:evidencias")
@@ -1104,6 +1140,26 @@ def evidencias(request):
         },
     )
 
+ESTADOS_SEMAFORO_VALIDOS = ("Óptimo", "En riesgo", "Crítico", "Sin iniciar")
+
+
+def _normalizar_estado_semaforo(valor: str | None) -> str:
+    limpio = (valor or "").strip().lower()
+    mapa = {
+        "óptimo": "Óptimo",
+        "optimo": "Óptimo",
+        "verde": "Óptimo",
+        "en riesgo": "En riesgo",
+        "ambar": "En riesgo",
+        "ámbar": "En riesgo",
+        "crítico": "Crítico",
+        "critico": "Crítico",
+        "rojo": "Crítico",
+        "sin iniciar": "Sin iniciar",
+    }
+    return mapa.get(limpio, "")
+
+
 @requiere_roles("Delegado", "Coordinador", "Administrador")
 def equipo(request):
     inicio_periodo, fin_periodo = _rango_periodo_activo(request)
@@ -1140,6 +1196,15 @@ def equipo(request):
         delegacion=delegacion_obj,
     )
 
+    filtro_func = (request.GET.get("funcionario_id") or "").strip()
+    filtro_estado = _normalizar_estado_semaforo(request.GET.get("estado"))
+    equipo_filtrado = list(resumen["equipo"])
+    if filtro_func.isdigit():
+        equipo_filtrado = [p for p in equipo_filtrado if p["id"] == int(filtro_func)]
+    if filtro_estado:
+        equipo_filtrado = [p for p in equipo_filtrado if p["estado"] == filtro_estado]
+    resumen["equipo"] = equipo_filtrado
+
     trimestre_activo = resolver_trimestre_periodo(inicio_periodo, fin_periodo)
     trimestres_disponibles = Trimestre.objects.all().order_by("-fecha_inicio")
 
@@ -1168,6 +1233,9 @@ def equipo(request):
             "delegaciones": Delegacion.objects.filter(activa=True),
             "delegacion_seleccionada": delegacion_obj,
             "filtro_deleg": str(delegacion_obj.id) if delegacion_obj else "",
+            "filtro_func": filtro_func,
+            "filtro_estado": filtro_estado,
+            "estados_semaforo": ESTADOS_SEMAFORO_VALIDOS,
             "funcionarios_delegacion": funcionarios_qs,
             "trimestre_activo": trimestre_activo,
             "trimestres_disponibles": trimestres_disponibles,
@@ -1212,15 +1280,30 @@ def verificacion(request):
                     raise PermissionDenied("Solo puedes verificar gestiones sociales de tu propia delegación.")
             try:
                 validar_registro_editable(gestion.validacion, f"La gestión social #{gestion.id}")
+                validar_trimestre_abierto(
+                    fecha_objetivo=(gestion.fecha_ejecucion or gestion.fecha_registro.date()),
+                    contexto=f"la verificación de la gestión social #{gestion.id}",
+                )
             except ValidationError as exc:
                 messages.error(request, " ".join(exc.messages))
                 return redirect("principal:verificacion")
 
+            estado_anterior = gestion.validacion
             gestion.validacion = nuevo_estado
             gestion.revisor = request.user
             gestion.fecha_revision = timezone.now()
             gestion.observacion_revision = observacion_txt
             gestion.save(update_fields=["validacion", "revisor", "fecha_revision", "observacion_revision"])
+
+            registrar_auditoria(
+                usuario=request.user,
+                accion="VALIDACION",
+                entidad="GestionSocial",
+                objeto_id=gestion.evidencia_codigo or gestion.id,
+                valor_anterior={"validacion": estado_anterior},
+                valor_nuevo={"validacion": nuevo_estado},
+                observacion=observacion_txt,
+            )
 
             if es_registro_aprobado(nuevo_estado) and gestion.compromiso_derivado:
                 etiqueta_soc = gestion.evidencia_codigo or f"#{gestion.id}"
@@ -1251,10 +1334,16 @@ def verificacion(request):
 
         try:
             validar_registro_editable(evidencia.estado, f"La evidencia {evidencia.codigo}")
+            validar_trimestre_abierto(
+                trimestre=evidencia.trimestre,
+                fecha_objetivo=evidencia.fecha_registro,
+                contexto=f"la verificación de la evidencia {evidencia.codigo}",
+            )
         except ValidationError as exc:
             messages.error(request, " ".join(exc.messages))
             return redirect("principal:verificacion")
 
+        estado_anterior = evidencia.estado
         evidencia.estado = nuevo_estado
         evidencia.revisor = request.user
         evidencia.fecha_revision = timezone.now()
@@ -1262,6 +1351,16 @@ def verificacion(request):
         evidencia.observacion = observacion_txt
         evidencia.save(
             update_fields=["estado", "revisor", "fecha_revision", "observacion_revision", "observacion"]
+        )
+
+        registrar_auditoria(
+            usuario=request.user,
+            accion="VALIDACION",
+            entidad="Evidencia",
+            objeto_id=evidencia.codigo,
+            valor_anterior={"estado": estado_anterior},
+            valor_nuevo={"estado": nuevo_estado},
+            observacion=observacion_txt,
         )
 
         if es_registro_aprobado(nuevo_estado) and evidencia.compromiso_vinculado:
@@ -1372,21 +1471,67 @@ def verificacion(request):
 def administracion(request):
     if request.method == "POST":
         if "crear_meta" in request.POST:
-            Meta.objects.create(
+            meta_nueva = Meta.objects.create(
                 nombre=(request.POST.get("nombre") or "").strip(),
                 valor_objetivo=request.POST.get("valor_objetivo"),
                 ponderacion=request.POST.get("ponderacion"),
             )
+            registrar_auditoria(
+                usuario=request.user,
+                accion="CREACION",
+                entidad="Meta",
+                objeto_id=meta_nueva.id,
+                valor_nuevo={
+                    "nombre": meta_nueva.nombre,
+                    "valor_objetivo": meta_nueva.valor_objetivo,
+                    "ponderacion": meta_nueva.ponderacion,
+                },
+                observacion="Creación de meta en administración.",
+            )
             messages.success(request, "Meta creada correctamente.")
         elif "editar_meta" in request.POST:
             meta = get_object_or_404(Meta, id=request.POST.get("meta_id"))
+            anterior = {
+                "nombre": meta.nombre,
+                "valor_objetivo": meta.valor_objetivo,
+                "ponderacion": meta.ponderacion,
+            }
             meta.nombre = (request.POST.get("nombre") or "").strip()
             meta.valor_objetivo = request.POST.get("valor_objetivo")
             meta.ponderacion = request.POST.get("ponderacion")
             meta.save()
+            registrar_auditoria(
+                usuario=request.user,
+                accion="EDICION",
+                entidad="Meta",
+                objeto_id=meta.id,
+                valor_anterior=anterior,
+                valor_nuevo={
+                    "nombre": meta.nombre,
+                    "valor_objetivo": meta.valor_objetivo,
+                    "ponderacion": meta.ponderacion,
+                },
+                observacion="Edición de meta en administración.",
+            )
             messages.success(request, "Meta actualizada correctamente.")
         elif "eliminar_meta" in request.POST:
-            Meta.objects.filter(id=request.POST.get("meta_id")).delete()
+            meta = Meta.objects.filter(id=request.POST.get("meta_id")).first()
+            if meta:
+                anterior = {
+                    "nombre": meta.nombre,
+                    "valor_objetivo": meta.valor_objetivo,
+                    "ponderacion": meta.ponderacion,
+                }
+                meta_id = meta.id
+                meta.delete()
+                registrar_auditoria(
+                    usuario=request.user,
+                    accion="ELIMINACION",
+                    entidad="Meta",
+                    objeto_id=meta_id,
+                    valor_anterior=anterior,
+                    observacion="Eliminación de meta en administración.",
+                )
             messages.success(request, "Meta eliminada correctamente.")
         return redirect("principal:administracion")
 
@@ -1407,7 +1552,9 @@ def administracion(request):
         .all()
         .order_by("-trimestre__fecha_inicio", "funcionario__first_name", "catalogo_meta__codigo")
     )
-    trimestres = Trimestre.objects.all().order_by("-fecha_inicio")
+    trimestres = list(Trimestre.objects.all().order_by("-fecha_inicio"))
+    for t in trimestres:
+        t.dias_habiles_calculados = contar_dias_habiles(t.fecha_inicio, t.fecha_termino)
     metas_reales = Meta.objects.all().order_by("-id")
 
     tarjetas_catalogos = [
@@ -1435,8 +1582,21 @@ def administracion(request):
             "tarjetas_catalogos": tarjetas_catalogos,
             "total_organizaciones": JuntaVecinos.objects.count(),
             "total_tipos_org": TipoOrganizacion.objects.count(),
+            "total_auditoria": RegistroAuditoria.objects.count(),
         },
     )
+
+
+def _snapshot_usuario(u: User) -> dict:
+    perfil = getattr(u, "perfil", None)
+    return {
+        "username": u.username,
+        "email": u.email,
+        "is_active": u.is_active,
+        "roles": list(u.groups.values_list("name", flat=True)),
+        "delegacion": perfil.delegacion.nombre if (perfil and perfil.delegacion) else None,
+        "cargo": perfil.cargo.nombre if (perfil and perfil.cargo) else None,
+    }
 
 
 @requiere_roles("Administrador")
@@ -1452,7 +1612,15 @@ def crear_usuario(request):
     if request.method == "POST":
         form = UsuarioCRUDForm(request.POST)
         if form.is_valid():
-            form.save()
+            usuario_creado = form.save()
+            registrar_auditoria(
+                usuario=request.user,
+                accion="CREACION",
+                entidad="Usuario",
+                objeto_id=usuario_creado.username,
+                valor_nuevo=_snapshot_usuario(usuario_creado),
+                observacion="Alta de usuario desde administración.",
+            )
             return redirect("principal:listar_usuarios")
     else:
         form = UsuarioCRUDForm()
@@ -1463,7 +1631,7 @@ def crear_usuario(request):
 @transaction.atomic
 def editar_usuario(request, usuario_id):
     """Modifica datos, grupo o delegación de un usuario existente."""
-    usuario = User.objects.get(id=usuario_id)
+    usuario = get_object_or_404(User.objects.select_related("perfil__delegacion", "perfil__cargo"), id=usuario_id)
     
     
     datos_iniciales = {}
@@ -1474,9 +1642,21 @@ def editar_usuario(request, usuario_id):
         datos_iniciales['grupo'] = usuario.groups.first()
 
     if request.method == "POST":
+        snapshot_prev = _snapshot_usuario(usuario)
         form = UsuarioCRUDForm(request.POST, instance=usuario)
         if form.is_valid():
-            form.save()
+            usuario_editado = form.save()
+            snapshot_new = _snapshot_usuario(usuario_editado)
+            accion_aud = "CAMBIO_ROL" if snapshot_prev["roles"] != snapshot_new["roles"] else "EDICION"
+            registrar_auditoria(
+                usuario=request.user,
+                accion=accion_aud,
+                entidad="Usuario",
+                objeto_id=usuario_editado.username,
+                valor_anterior=snapshot_prev,
+                valor_nuevo=snapshot_new,
+                observacion="Actualización de usuario y/o rol.",
+            )
             return redirect("principal:listar_usuarios")
     else:
         form = UsuarioCRUDForm(instance=usuario, initial=datos_iniciales)
@@ -1486,11 +1666,21 @@ def editar_usuario(request, usuario_id):
 @requiere_roles("Administrador")
 def desactivar_usuario(request, usuario_id):
     """Soft Delete: Desactiva al usuario para no perder registros históricos (HU-26)."""
-    usuario = User.objects.get(id=usuario_id)
+    usuario = get_object_or_404(User, id=usuario_id)
     
-    if usuario != request.user:
+    if usuario != request.user and usuario.is_active:
+        snapshot_prev = _snapshot_usuario(usuario)
         usuario.is_active = False
         usuario.save()
+        registrar_auditoria(
+            usuario=request.user,
+            accion="BAJA_LOGICA",
+            entidad="Usuario",
+            objeto_id=usuario.username,
+            valor_anterior=snapshot_prev,
+            valor_nuevo=_snapshot_usuario(usuario),
+            observacion="Desactivación lógica de usuario.",
+        )
     return redirect("principal:listar_usuarios")
 
 
@@ -1739,6 +1929,17 @@ def crear_caso_social(request):
             compromiso_derivado=compromiso_obj,
         )
 
+        if es_delegado and gestion.validacion != "Pendiente":
+            registrar_auditoria(
+                usuario=request.user,
+                accion="VALIDACION",
+                entidad="GestionSocial",
+                objeto_id=gestion.evidencia_codigo or gestion.id,
+                valor_anterior={"validacion": "Pendiente"},
+                valor_nuevo={"validacion": gestion.validacion},
+                observacion="Validación directa al crear caso social.",
+            )
+
         if es_registro_aprobado(gestion.validacion) and gestion.compromiso_derivado:
             _sincronizar_compromiso_por_aprobacion(
                 compromiso=gestion.compromiso_derivado,
@@ -1803,6 +2004,10 @@ def editar_caso_social(request):
 
         try:
             validar_registro_editable(gestion.validacion, "La gestión social")
+            validar_trimestre_abierto(
+                fecha_objetivo=(gestion.fecha_ejecucion or gestion.fecha_registro.date()),
+                contexto=f"la edición de la gestión social #{gestion.id}",
+            )
         except ValidationError as exc:
             messages.error(request, " ".join(exc.messages))
             return redirect("principal:area_social")
@@ -1832,6 +2037,7 @@ def editar_caso_social(request):
         gestion.requiere_terreno = request.POST.get("requiere_terreno") == "True"
         gestion.derivar_agenda = derivar_ahora
 
+        validacion_anterior = gestion.validacion
         if es_delegado and request.POST.get("validacion"):
             try:
                 gestion.validacion = validar_estado_verificacion(request.POST.get("validacion"))
@@ -1847,6 +2053,27 @@ def editar_caso_social(request):
             gestion.compromiso_derivado = _derivar_caso_a_agenda(request, caso, fecha_prog)
 
         gestion.save()
+        if es_delegado and validacion_anterior != gestion.validacion:
+            registrar_auditoria(
+                usuario=request.user,
+                accion="VALIDACION",
+                entidad="GestionSocial",
+                objeto_id=gestion.evidencia_codigo or gestion.id,
+                valor_anterior={"validacion": validacion_anterior},
+                valor_nuevo={"validacion": gestion.validacion},
+                observacion="Actualización de estado de gestión social.",
+            )
+        if es_delegado and gestion.validacion != "Pendiente":
+            registrar_auditoria(
+                usuario=request.user,
+                accion="VALIDACION",
+                entidad="GestionSocial",
+                objeto_id=gestion.evidencia_codigo or gestion.id,
+                valor_anterior={"validacion": "Pendiente"},
+                valor_nuevo={"validacion": gestion.validacion},
+                observacion="Validación directa al crear caso social.",
+            )
+
         if es_registro_aprobado(gestion.validacion) and gestion.compromiso_derivado:
             _sincronizar_compromiso_por_aprobacion(
                 compromiso=gestion.compromiso_derivado,
@@ -2291,6 +2518,12 @@ def registrar_ajuste_desempeno(request):
         messages.error(request, "No existe un trimestre configurado en el sistema.")
         return redirect("principal:equipo")
 
+    try:
+        validar_trimestre_abierto(trimestre=trimestre, contexto="el registro de ajustes de desempeño")
+    except ValidationError as exc:
+        messages.error(request, " ".join(exc.messages))
+        return redirect("principal:equipo")
+
     ajuste = AjusteDesempeno.objects.create(
         funcionario=funcionario,
         trimestre=trimestre,
@@ -2318,14 +2551,22 @@ def registrar_ausencia(request):
 
     funcionario_id = (request.POST.get("funcionario_id") or "").strip()
     trimestre_id = (request.POST.get("trimestre_id") or "").strip()
-    tipo_ausencia = (request.POST.get("tipo_ausencia") or "").strip()
+    tipo_ausencia = (request.POST.get("tipo_ausencia") or "Día Libre").strip()
     f_ini_str = (request.POST.get("fecha_inicio") or "").strip()
     f_fin_str = (request.POST.get("fecha_termino") or "").strip()
     dias_str = (request.POST.get("dias_descontados") or "").strip()
     observacion = (request.POST.get("observacion") or "").strip()
 
-    if not (funcionario_id.isdigit() and tipo_ausencia and f_ini_str and f_fin_str):
+    if not (funcionario_id.isdigit() and f_ini_str and f_fin_str):
         messages.error(request, "Completa todos los campos obligatorios de la ausencia.")
+        return redirect("principal:equipo")
+
+    tipos_validos = dict(Ausencia.TIPO_AUSENCIA_CHOICES)
+    if tipo_ausencia not in tipos_validos:
+        messages.error(
+            request,
+            "Tipo de ausencia inválido. Use: Vacaciones, Día Administrativo, Licencia Médica o Día Libre.",
+        )
         return redirect("principal:equipo")
 
     try:
@@ -2360,6 +2601,16 @@ def registrar_ausencia(request):
         trimestre = resolver_trimestre_periodo(f_ini, f_fin) or Trimestre.objects.order_by("-fecha_inicio").first()
     if not trimestre:
         messages.error(request, "No existe un trimestre configurado en el sistema.")
+        return redirect("principal:equipo")
+
+    try:
+        validar_trimestre_abierto(
+            trimestre=trimestre,
+            fecha_objetivo=f_ini,
+            contexto="el registro de ausencias",
+        )
+    except ValidationError as exc:
+        messages.error(request, " ".join(exc.messages))
         return redirect("principal:equipo")
 
     Ausencia.objects.create(
@@ -2436,10 +2687,14 @@ def coordinacion(request):
                 "nombre": d.nombre,
                 "cantidad_funcionarios": len(r_d["equipo"]),
                 "avance_global": r_d["avance_global"],
+                "meta_esperada_pct": r_d["meta_esperada_pct"],
+                "diferencia_global_pct": r_d["diferencia_global_pct"],
                 "semaforo_global": r_d["semaforo_global"],
                 "total_aprobadas": r_d["total_aprobadas"],
                 "total_revision": r_d["total_revision"],
                 "total_compromisos": r_d["total_compromisos"],
+                "total_rezagados": r_d["alertas_operativas"]["total_rezagados"],
+                "total_compromisos_vencidos": r_d["alertas_operativas"]["total_compromisos_vencidos"],
             }
         )
 
@@ -2457,8 +2712,15 @@ def coordinacion(request):
         .all()
         .order_by("-trimestre__fecha_inicio", "funcionario__first_name", "catalogo_meta__codigo")
     )
-    trimestres = Trimestre.objects.all().order_by("-fecha_inicio")
-    trimestres_abiertos = trimestres.filter(cerrado=False)
+    trimestres_qs = Trimestre.objects.all().order_by("-fecha_inicio")
+    trimestres = list(trimestres_qs)
+    for t in trimestres:
+        t.dias_habiles_calculados = contar_dias_habiles(t.fecha_inicio, t.fecha_termino)
+    trimestres_abiertos = [t for t in trimestres if not t.cerrado]
+
+    filtro_estado = _normalizar_estado_semaforo(request.GET.get("estado"))
+    if filtro_estado:
+        resumen_global["equipo"] = [p for p in resumen_global["equipo"] if p["estado"] == filtro_estado]
 
     return renderizar(
         request,
@@ -2470,6 +2732,8 @@ def coordinacion(request):
             "delegaciones": delegaciones,
             "delegacion_seleccionada": delegacion_obj,
             "filtro_deleg": str(delegacion_obj.id) if delegacion_obj else "",
+            "filtro_estado": filtro_estado,
+            "estados_semaforo": ESTADOS_SEMAFORO_VALIDOS,
             "resumen_por_delegacion": resumen_por_delegacion,
             "felicitaciones_recientes": felicitaciones_qs[:15],
             "catalogo_metas": catalogo_metas,
@@ -2617,6 +2881,21 @@ def cargar_metas_periodo(request):
                 )
                 creadas += 1
 
+    if creadas > 0:
+        registrar_auditoria(
+            usuario=request.user,
+            accion="CARGA_METAS_PERIODO",
+            entidad="AsignacionMeta",
+            objeto_id=trimestre.codigo,
+            valor_nuevo={
+                "trimestre": trimestre.codigo,
+                "creadas": creadas,
+                "omitidas": omitidas,
+                "origen": trimestre_origen_id or "catalogo_por_cargo",
+            },
+            observacion=f"Carga masiva de metas en trimestre abierto {trimestre.codigo}.",
+        )
+
     messages.success(
         request,
         f"Carga de metas en {trimestre.codigo} completada: {creadas} asignación(es) creada(s), {omitidas} omitida(s) por ya existir o completar 100%.",
@@ -2627,11 +2906,13 @@ def cargar_metas_periodo(request):
 @requiere_roles("Delegado", "Coordinador", "Administrador")
 def exportar_informe_equipo(request):
     """
-    Exporta informe de desempeño en CSV (UTF-8 con BOM para Excel):
+    Exporta informe de desempeño en CSV (UTF-8 con BOM para Excel) respetando filtros
+    de período, delegación, funcionario y estado (HU-20, RF-033):
     - Delegado: estrictamente su propia delegación.
     - Coordinador / Administrador: consolidado global o filtrado por delegación.
     """
-    inicio_periodo, fin_periodo = _rango_periodo_activo(request)
+    periodo_info = contexto_periodo_actual(request)["periodo_activo"]
+    inicio_periodo, fin_periodo = periodo_info["fecha_inicio"], periodo_info["fecha_fin"]
     es_admin = request.user.is_superuser or usuario_tiene_rol(request.user, "Administrador")
     es_coordinador = usuario_tiene_rol(request.user, "Coordinador")
     es_vista_global = es_admin or es_coordinador
@@ -2656,14 +2937,28 @@ def exportar_informe_equipo(request):
     if delegacion_obj:
         funcionarios_qs = funcionarios_qs.filter(perfil__delegacion=delegacion_obj)
 
+    filtro_func = (request.GET.get("funcionario_id") or "").strip()
+    funcionario_obj = None
+    if filtro_func.isdigit():
+        funcionario_obj = funcionarios_qs.filter(pk=int(filtro_func)).first()
+        if funcionario_obj:
+            funcionarios_qs = funcionarios_qs.filter(pk=funcionario_obj.id)
+        else:
+            funcionarios_qs = funcionarios_qs.none()
+
+    filtro_estado = _normalizar_estado_semaforo(request.GET.get("estado"))
+
     resumen = calcular_resumen_equipo(
         funcionarios_qs=funcionarios_qs,
         inicio_periodo=inicio_periodo,
         fin_periodo=fin_periodo,
         delegacion=delegacion_obj,
     )
+    filas_equipo = resumen["equipo"]
+    if filtro_estado:
+        filas_equipo = [p for p in filas_equipo if p["estado"] == filtro_estado]
 
-    nombre_archivo = f"informe_sgr_{inicio_periodo.isoformat()}_{fin_periodo.isoformat()}.csv"
+    nombre_archivo = f"informe_sgr_{periodo_info['codigo']}_{inicio_periodo.isoformat()}_{fin_periodo.isoformat()}.csv"
     response = HttpResponse(content_type="text/csv; charset=utf-8")
     response["Content-Disposition"] = f'attachment; filename="{nombre_archivo}"'
     response.write("\ufeff")  # BOM UTF-8 para Excel
@@ -2671,35 +2966,131 @@ def exportar_informe_equipo(request):
     writer = csv.writer(response, delimiter=";")
     writer.writerow(["Informe de Desempeño SGR - Ilustre Municipalidad de La Serena"])
     writer.writerow(["Generado el", timezone.localtime().strftime("%d/%m/%Y %H:%M")])
-    writer.writerow(["Período", f"{inicio_periodo.strftime('%d/%m/%Y')} al {fin_periodo.strftime('%d/%m/%Y')}"])
+    writer.writerow(["Generado por", request.user.get_full_name().strip() or request.user.username])
+    writer.writerow([
+        "Período",
+        f"{periodo_info['codigo']} ({inicio_periodo.strftime('%d/%m/%Y')} al {fin_periodo.strftime('%d/%m/%Y')})",
+    ])
     writer.writerow(["Delegación", delegacion_obj.nombre if delegacion_obj else "Todas las delegaciones"])
+    writer.writerow([
+        "Funcionario filtrado",
+        (funcionario_obj.get_full_name().strip() or funcionario_obj.username) if funcionario_obj else "Todos",
+    ])
+    writer.writerow(["Estado semáforo filtrado", filtro_estado or "Todos"])
+    writer.writerow([
+        "Meta esperada al día",
+        f"{resumen['meta_esperada_pct']}% ({resumen['dias_transcurridos']}/{resumen['dias_totales_periodo']} días hábiles)",
+    ])
     writer.writerow([])
     writer.writerow(
         [
             "Funcionario",
             "Delegación",
             "Cargo",
-            "Avance (%)",
+            "Avance Real (%)",
+            "Meta Esperada (%)",
+            "Diferencia (%)",
             "Semáforo",
             "Evidencias Totales",
             "Evidencias Aprobadas",
             "Puntaje Válido",
+            "Último Ingreso Válido",
+            "Días Hábiles sin Ingreso",
+            "Promedio Diario",
+            "Rezago",
             "Ausencias (días)",
         ]
     )
-    for p in resumen["equipo"]:
+    for p in filas_equipo:
         writer.writerow(
             [
                 p["nombre"],
                 p["delegacion"],
                 p["cargo"],
                 p["porcentaje"],
+                p["meta_esperada_pct"],
+                p["diferencia_meta_pct"],
                 p["estado"],
                 p["ev_totales"],
                 p["ev_aprobadas"],
                 p["ev_puntaje_valido"],
+                p["ultimo_ingreso_valido"].strftime("%d/%m/%Y") if p["ultimo_ingreso_valido"] else "Sin ingresos",
+                p["dias_sin_ingreso"],
+                p["promedio_diario"],
+                "Sí" if p["en_rezago"] else "No",
                 p["dias_ausencia"],
             ]
         )
 
     return response
+
+
+@requiere_roles("Administrador")
+def auditoria_lista(request):
+    """Consulta de solo lectura de la bitácora de auditoría para Administrador (HU-30, RF-036, CA-09)."""
+    qs = RegistroAuditoria.objects.select_related("usuario").all()
+
+    filtro_entidad = (request.GET.get("entidad") or "").strip()
+    filtro_accion = (request.GET.get("accion") or "").strip()
+    filtro_usuario = (request.GET.get("usuario_id") or "").strip()
+    fecha_desde_str = (request.GET.get("fecha_desde") or "").strip()
+    fecha_hasta_str = (request.GET.get("fecha_hasta") or "").strip()
+    busqueda = (request.GET.get("q") or "").strip()
+
+    if filtro_entidad:
+        qs = qs.filter(entidad=filtro_entidad)
+    if filtro_accion:
+        qs = qs.filter(accion=filtro_accion)
+    if filtro_usuario.isdigit():
+        qs = qs.filter(usuario_id=int(filtro_usuario))
+    if fecha_desde_str:
+        try:
+            qs = qs.filter(fecha__date__gte=date.fromisoformat(fecha_desde_str))
+        except ValueError:
+            fecha_desde_str = ""
+    if fecha_hasta_str:
+        try:
+            qs = qs.filter(fecha__date__lte=date.fromisoformat(fecha_hasta_str))
+        except ValueError:
+            fecha_hasta_str = ""
+    if busqueda:
+        qs = qs.filter(
+            Q(objeto_id__icontains=busqueda)
+            | Q(observacion__icontains=busqueda)
+            | Q(valor_anterior__icontains=busqueda)
+            | Q(valor_nuevo__icontains=busqueda)
+            | Q(entidad__icontains=busqueda)
+            | Q(accion__icontains=busqueda)
+        )
+
+    paginator = Paginator(qs, 50)
+    page_obj = paginator.get_page(request.GET.get("page"))
+
+    entidades_disponibles = list(
+        RegistroAuditoria.objects.values_list("entidad", flat=True).distinct().order_by("entidad")
+    )
+    acciones_disponibles = list(
+        RegistroAuditoria.objects.values_list("accion", flat=True).distinct().order_by("accion")
+    )
+    usuarios_actores = User.objects.filter(
+        registros_auditoria__isnull=False
+    ).distinct().order_by("first_name", "last_name", "username")
+
+    return renderizar(
+        request,
+        "principal/auditoria.html",
+        {
+            "pagina": "auditoria",
+            "page_obj": page_obj,
+            "total_registros": paginator.count,
+            "entidades_disponibles": entidades_disponibles,
+            "acciones_disponibles": acciones_disponibles,
+            "usuarios_actores": usuarios_actores,
+            "filtro_entidad": filtro_entidad,
+            "filtro_accion": filtro_accion,
+            "filtro_usuario": filtro_usuario,
+            "fecha_desde": fecha_desde_str,
+            "fecha_hasta": fecha_hasta_str,
+            "busqueda": busqueda,
+        },
+    )

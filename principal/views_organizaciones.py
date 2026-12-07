@@ -3,6 +3,7 @@ from datetime import date
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect
 from django.utils import timezone
 
@@ -16,7 +17,7 @@ TIPOS_BASE = [
     ("Organización Comunitaria Funcional", "Personas unidas por un objetivo, interés o función común en la comuna."),
     ("Club de Adulto Mayor", "Espacios de integración, recreación y apoyo mutuo para personas mayores."),
     ("Organización Deportiva", "Clubes o talleres enfocados en la práctica y fomento del deporte."),
-    ("Centro de Madres / Cultural / Juvenil", "Desarrollo artístico, social, comunitario o de capacitación."),
+    ("Centro de Madres / Cultural / Agrupación Juvenil", "Desarrollo artístico, social, comunitario o de capacitación."),
     ("Comité de Vecinos / Allegados / Seguridad", "Comités vecinales específicos, vivienda, APR o seguridad."),
 ]
 
@@ -25,6 +26,13 @@ CARGOS_UNICOS = {"Presidente", "Secretario", "Tesorero"}
 
 def asegurar_tipos_organizacion():
     """Garantiza que existan los tipos base y vincula organizaciones antiguas si alguna quedó sin FK."""
+    # Renombre seguro sin duplicar si existía el nombre anterior
+    tipo_antiguo = TipoOrganizacion.objects.filter(nombre="Centro de Madres / Cultural / Juvenil").first()
+    tipo_nuevo = TipoOrganizacion.objects.filter(nombre="Centro de Madres / Cultural / Agrupación Juvenil").first()
+    if tipo_antiguo and tipo_nuevo is None:
+        tipo_antiguo.nombre = "Centro de Madres / Cultural / Agrupación Juvenil"
+        tipo_antiguo.save(update_fields=["nombre"])
+
     for nombre, desc in TIPOS_BASE:
         TipoOrganizacion.objects.get_or_create(
             nombre=nombre,
@@ -48,7 +56,11 @@ def _delegacion_scope(user):
 
 def _verificar_acceso_organizacion(user, org: JuntaVecinos):
     deleg_scope, es_admin = _delegacion_scope(user)
-    if not es_admin and deleg_scope and org.territorio.delegacion_id != deleg_scope.id:
+    if es_admin:
+        return
+    if org.territorio_id is None:
+        raise PermissionDenied("Solo un Administrador puede modificar organizaciones de alcance comunal.")
+    if deleg_scope and org.territorio.delegacion_id != deleg_scope.id:
         raise PermissionDenied("Solo puedes gestionar organizaciones de tu propia delegación.")
 
 
@@ -96,14 +108,16 @@ def organizaciones_lista(request):
     territorios_qs = Territorio.objects.filter(activo=True).select_related("delegacion").order_by("nombre")
 
     if deleg_scope:
-        qs = qs.filter(territorio__delegacion=deleg_scope)
+        qs = qs.filter(Q(territorio__delegacion=deleg_scope) | Q(territorio__isnull=True))
         territorios_qs = territorios_qs.filter(delegacion=deleg_scope)
 
     filtro_territorio = (request.GET.get("territorio_id") or "").strip()
     filtro_tipo = (request.GET.get("tipo_id") or "").strip()
     filtro_estado = (request.GET.get("estado") or "activas").strip()
 
-    if filtro_territorio.isdigit():
+    if filtro_territorio == "comunal":
+        qs = qs.filter(territorio__isnull=True)
+    elif filtro_territorio.isdigit():
         qs = qs.filter(territorio_id=int(filtro_territorio))
     if filtro_tipo.isdigit():
         qs = qs.filter(tipo_id=int(filtro_tipo))
@@ -118,6 +132,7 @@ def organizaciones_lista(request):
         presidente = next((d for d in vigentes if d.cargo_dirigencia == "Presidente"), None)
         org.presidente_vigente = presidente
         org.total_registrados_sgr = len(vigentes)
+        org.puede_modificar_ui = es_admin or (org.territorio_id is not None)
         organizaciones.append(org)
 
     return renderizar(
@@ -140,9 +155,13 @@ def organizaciones_lista(request):
 @requiere_roles("Delegado", "Administrador")
 def organizacion_crear(request):
     asegurar_tipos_organizacion()
-    deleg_scope, _ = _delegacion_scope(request.user)
+    deleg_scope, es_admin = _delegacion_scope(request.user)
 
     if request.method == "POST":
+        if not es_admin and not (request.POST.get("territorio") or "").strip():
+            raise PermissionDenied(
+                "Solo un Administrador puede crear organizaciones de alcance comunal (sin territorio específico)."
+            )
         form = JuntaVecinosForm(request.POST, delegacion_restringida=deleg_scope)
         if form.is_valid():
             org = form.save()
@@ -159,6 +178,7 @@ def organizacion_crear(request):
             "form": form,
             "titulo": "Nueva Organización / Junta de Vecinos",
             "es_edicion": False,
+            "es_admin_org": es_admin,
         },
     )
 
@@ -168,9 +188,13 @@ def organizacion_editar(request, org_id):
     asegurar_tipos_organizacion()
     org = get_object_or_404(JuntaVecinos.objects.select_related("territorio__delegacion"), pk=org_id)
     _verificar_acceso_organizacion(request.user, org)
-    deleg_scope, _ = _delegacion_scope(request.user)
+    deleg_scope, es_admin = _delegacion_scope(request.user)
 
     if request.method == "POST":
+        if not es_admin and not (request.POST.get("territorio") or "").strip():
+            raise PermissionDenied(
+                "Solo un Administrador puede dejar una organización sin territorio (alcance comunal)."
+            )
         form = JuntaVecinosForm(request.POST, instance=org, delegacion_restringida=deleg_scope)
         if form.is_valid():
             org = form.save()
@@ -188,6 +212,7 @@ def organizacion_editar(request, org_id):
             "org": org,
             "titulo": f"Editar: {org.nombre}",
             "es_edicion": True,
+            "es_admin_org": es_admin,
         },
     )
 

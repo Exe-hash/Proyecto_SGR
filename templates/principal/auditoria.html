@@ -1,0 +1,131 @@
+{% extends 'principal/base.html' %}
+{% block title %}Auditoría de Cambios | SGR{% endblock %}
+
+{% block content %}
+<div class="container-fluid px-0">
+  <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-4">
+    <div>
+      <h1 class="mb-1">Auditoría de Cambios del Sistema</h1>
+      <p class="text-muted mb-0">
+        Registro cronológico de solo lectura de operaciones críticas ({{ total_registros }} registro{{ total_registros|pluralize }}).
+      </p>
+    </div>
+    <a href="{% url 'principal:administracion' %}" class="btn btn-sm btn-outline-secondary">
+      Volver a Administración
+    </a>
+  </div>
+
+  <form method="get" class="card shadow-sm border-0 rounded-4 p-3 mb-4">
+    <div class="row g-2 align-items-end">
+      <div class="col-md-2">
+        <label class="form-label small fw-bold mb-1">Entidad</label>
+        <select name="entidad" class="form-select form-select-sm">
+          <option value="">Todas</option>
+          {% for ent in entidades_disponibles %}
+            <option value="{{ ent }}" {% if filtro_entidad == ent %}selected{% endif %}>{{ ent }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small fw-bold mb-1">Acción</label>
+        <select name="accion" class="form-select form-select-sm">
+          <option value="">Todas</option>
+          {% for acc in acciones_disponibles %}
+            <option value="{{ acc }}" {% if filtro_accion == acc %}selected{% endif %}>{{ acc }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small fw-bold mb-1">Usuario</label>
+        <select name="usuario_id" class="form-select form-select-sm">
+          <option value="">Todos</option>
+          {% for u in usuarios_actores %}
+            <option value="{{ u.id }}" {% if filtro_usuario == u.id|stringformat:"s" %}selected{% endif %}>
+              {{ u.get_full_name|default:u.username }}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small fw-bold mb-1">Desde</label>
+        <input type="date" name="fecha_desde" class="form-control form-control-sm" value="{{ fecha_desde }}">
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small fw-bold mb-1">Hasta</label>
+        <input type="date" name="fecha_hasta" class="form-control form-control-sm" value="{{ fecha_hasta }}">
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small fw-bold mb-1">Buscar</label>
+        <input type="search" name="q" class="form-control form-control-sm" placeholder="ID, valor u obs." value="{{ busqueda }}">
+      </div>
+      <div class="col-12 d-flex justify-content-end gap-2 mt-2">
+        <a href="{% url 'principal:auditoria_lista' %}" class="btn btn-sm btn-light border">Limpiar</a>
+        <button type="submit" class="btn btn-sm btn-danger fw-bold px-3" style="background-color: #ad0007;">Filtrar</button>
+      </div>
+    </div>
+  </form>
+
+  <div class="card shadow-sm border-0 rounded-4">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0 small">
+        <thead class="table-light text-secondary">
+          <tr>
+            <th class="ps-3">Fecha y Hora</th>
+            <th>Usuario</th>
+            <th>Acción</th>
+            <th>Entidad / ID</th>
+            <th>Valor Anterior</th>
+            <th>Valor Nuevo</th>
+            <th class="pe-3">Observación</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for reg in page_obj %}
+          <tr>
+            <td class="ps-3 text-nowrap">{{ reg.fecha|date:"d/m/Y H:i:s" }}</td>
+            <td class="fw-bold">
+              {% if reg.usuario %}
+                {{ reg.usuario.get_full_name|default:reg.usuario.username }}
+                <div class="text-muted fw-normal">{{ reg.usuario.username }}</div>
+              {% else %}
+                Sistema
+              {% endif %}
+            </td>
+            <td><span class="badge bg-light text-dark border">{{ reg.accion }}</span></td>
+            <td>
+              <strong>{{ reg.entidad }}</strong>
+              {% if reg.objeto_id %}<div class="text-muted">{{ reg.objeto_id }}</div>{% endif %}
+            </td>
+            <td style="max-width: 240px; word-break: break-word;">
+              <code class="text-muted">{{ reg.valor_anterior|default:"-" }}</code>
+            </td>
+            <td style="max-width: 240px; word-break: break-word;">
+              <code class="text-dark">{{ reg.valor_nuevo|default:"-" }}</code>
+            </td>
+            <td class="pe-3" style="max-width: 240px;">{{ reg.observacion|default:"-" }}</td>
+          </tr>
+          {% empty %}
+          <tr>
+            <td colspan="7" class="text-center p-5 text-muted">No hay registros de auditoría para los filtros seleccionados.</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {% if page_obj.has_other_pages %}
+    <div class="card-footer bg-white d-flex justify-content-between align-items-center py-3">
+      <small class="text-muted">Página {{ page_obj.number }} de {{ page_obj.paginator.num_pages }}</small>
+      <div class="d-flex gap-2">
+        {% if page_obj.has_previous %}
+          <a href="?page={{ page_obj.previous_page_number }}&entidad={{ filtro_entidad }}&accion={{ filtro_accion }}&usuario_id={{ filtro_usuario }}&fecha_desde={{ fecha_desde }}&fecha_hasta={{ fecha_hasta }}&q={{ busqueda }}" class="btn btn-sm btn-outline-secondary">Anterior</a>
+        {% endif %}
+        {% if page_obj.has_next %}
+          <a href="?page={{ page_obj.next_page_number }}&entidad={{ filtro_entidad }}&accion={{ filtro_accion }}&usuario_id={{ filtro_usuario }}&fecha_desde={{ fecha_desde }}&fecha_hasta={{ fecha_hasta }}&q={{ busqueda }}" class="btn btn-sm btn-outline-secondary">Siguiente</a>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

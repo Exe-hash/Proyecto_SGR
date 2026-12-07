@@ -4,7 +4,6 @@ from django.core.exceptions import ValidationError
 from django.db.models import Q
 from django.utils import timezone
 
-from .models import Evidencia, GestionSocial, Trimestre, Vecino
 from .models import Dirigencia, Evidencia, GestionSocial, JuntaVecinos, Trimestre, Vecino
 
 LIMITE_DIARIO_ACTIVIDADES = 7
@@ -65,6 +64,37 @@ def fecha_minima_semana_abierta(hoy: date | None = None) -> date:
         return lunes_actual - timedelta(days=7)
     return lunes_actual
 
+def validar_trimestre_abierto(
+    trimestre: Trimestre | None = None,
+    fecha_objetivo: date | None = None,
+    contexto: str = "esta operación",
+) -> None:
+    """
+    Bloquea creación o edición de registros operativos, validaciones, ausencias,
+    ajustes y asignaciones de metas en un trimestre con cerrado=True (HU-28, RN-013, CA-10).
+    """
+    if trimestre is not None and trimestre.cerrado:
+        raise ValidationError(
+            f"El trimestre '{trimestre.codigo}' está cerrado y no admite modificaciones en {contexto}."
+        )
+
+    if fecha_objetivo is not None:
+        trimestre_cerrado = (
+            Trimestre.objects.filter(
+                fecha_inicio__lte=fecha_objetivo,
+                fecha_termino__gte=fecha_objetivo,
+                cerrado=True,
+            )
+            .order_by("-fecha_inicio")
+            .first()
+        )
+        if trimestre_cerrado is not None:
+            raise ValidationError(
+                f"La fecha seleccionada corresponde al trimestre cerrado '{trimestre_cerrado.codigo}' "
+                f"y no admite modificaciones en {contexto}."
+            )
+
+
 def validar_semana_abierta(fecha_objetivo: date, hoy: date | None = None) -> None:
     """Impide el ingreso tardío de gestiones de una semana o trimestre cerrado."""
     referencia = hoy or timezone.localdate()
@@ -76,15 +106,7 @@ def validar_semana_abierta(fecha_objetivo: date, hoy: date | None = None) -> Non
             f"(solo se aceptan fechas desde el {fecha_minima.strftime('%d/%m/%Y')})."
         )
 
-    trimestre_cerrado = Trimestre.objects.filter(
-        fecha_inicio__lte=fecha_objetivo,
-        fecha_termino__gte=fecha_objetivo,
-        cerrado=True,
-    ).exists()
-    if trimestre_cerrado:
-        raise ValidationError(
-            "La fecha seleccionada corresponde a un trimestre cerrado y no admite nuevos ingresos."
-        )
+    validar_trimestre_abierto(fecha_objetivo=fecha_objetivo, contexto="el registro de actividades")
 
 def vincular_vecino_a_organizacion(vecino: Vecino | None, junta_id_raw: str | int | None):
     """

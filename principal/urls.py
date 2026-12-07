@@ -24,6 +24,7 @@ urlpatterns = [
     path("asignar-tareas/", views.asignar_tareas, name="asignar_tareas"),
     path("verificacion/", views.verificacion, name="verificacion"),
     path("administracion/", views.administracion, name="administracion"),
+    path("administracion/auditoria/", views.auditoria_lista, name="auditoria_lista"),
     path("administracion/catalogo/<slug:slug>/", views_catalogos.catalogo_lista, name="catalogo_lista"),
     path("administracion/catalogo/<slug:slug>/crear/", views_catalogos.catalogo_crear, name="catalogo_crear"),
     path("administracion/catalogo/<slug:slug>/<int:pk>/editar/", views_catalogos.catalogo_editar, name="catalogo_editar"),

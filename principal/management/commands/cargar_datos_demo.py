@@ -204,6 +204,22 @@ class Command(BaseCommand):
                 "activa": True,
             },
         )
+        # Organización Comunitaria Funcional de alcance comunal (territorio=None)
+        if not JuntaVecinos.objects.filter(
+            territorio__isnull=True,
+            nombre="RED COMUNAL DE VOLUNTARIADO AMBIENTAL LA SERENA",
+        ).exists():
+            JuntaVecinos.objects.create(
+                territorio=None,
+                nombre="RED COMUNAL DE VOLUNTARIADO AMBIENTAL LA SERENA",
+                tipo=tipo_func,
+                direccion="ALCANCE COMUNAL, LA SERENA",
+                socios_activos=42,
+                fecha_constitucion=date(2024, 4, 15),
+                personalidad_juridica="4190",
+                fecha_inscripcion_registro=date(2024, 4, 22),
+                activa=True,
+            )
 
         # 8. Vecinos y dirigencias
         v1, _ = Vecino.objects.get_or_create(

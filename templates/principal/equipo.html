@@ -16,18 +16,30 @@
     </div>
 
     <div class="d-flex flex-wrap gap-2 align-items-center">
-      {% if es_admin_equipo %}
-      <form method="get" class="d-flex gap-2">
-        <select name="delegacion_id" class="form-select form-select-sm" onchange="this.form.submit()">
+      <form method="get" class="d-flex flex-wrap gap-2 align-items-center">
+        {% if es_admin_equipo %}
+        <select name="delegacion_id" class="form-select form-select-sm w-auto" onchange="this.form.submit()">
           <option value="">Todas las delegaciones</option>
           {% for d in delegaciones %}
             <option value="{{ d.id }}" {% if filtro_deleg == d.id|stringformat:"s" %}selected{% endif %}>{{ d.nombre }}</option>
           {% endfor %}
         </select>
+        {% endif %}
+        <select name="funcionario_id" class="form-select form-select-sm w-auto" onchange="this.form.submit()">
+          <option value="">Todos los funcionarios</option>
+          {% for f in funcionarios_delegacion %}
+            <option value="{{ f.id }}" {% if filtro_func == f.id|stringformat:"s" %}selected{% endif %}>{{ f.get_full_name|default:f.username }}</option>
+          {% endfor %}
+        </select>
+        <select name="estado" class="form-select form-select-sm w-auto" onchange="this.form.submit()">
+          <option value="">Todos los estados</option>
+          {% for est in estados_semaforo %}
+            <option value="{{ est }}" {% if filtro_estado == est %}selected{% endif %}>{{ est }}</option>
+          {% endfor %}
+        </select>
       </form>
-      {% endif %}
 
-      <a href="{% url 'principal:exportar_informe_equipo' %}{% if filtro_deleg %}?delegacion_id={{ filtro_deleg }}{% endif %}" class="btn btn-sm btn-outline-dark fw-bold">
+      <a href="{% url 'principal:exportar_informe_equipo' %}?periodo={{ periodo_activo.codigo }}{% if filtro_deleg %}&delegacion_id={{ filtro_deleg }}{% endif %}{% if filtro_func %}&funcionario_id={{ filtro_func }}{% endif %}{% if filtro_estado %}&estado={{ filtro_estado|urlencode }}{% endif %}" class="btn btn-sm btn-outline-dark fw-bold">
         Exportar Informe CSV
       </a>
 
@@ -51,7 +63,13 @@
           <span class="equipo-kpi-value text-dark">{{ avance_global }}%</span>
           <span class="badge {{ semaforo_global.badge }} px-2 py-1">{{ semaforo_global.estado }}</span>
         </div>
-        <div class="progress mt-3" style="height: 8px;">
+        <div class="d-flex justify-content-between small mt-2">
+          <span class="text-muted">Esperado: <strong>{{ meta_esperada_pct }}%</strong></span>
+          <span class="{% if diferencia_global_pct >= 0 %}text-success{% else %}text-danger{% endif %} fw-bold">
+            {% if diferencia_global_pct >= 0 %}+{% endif %}{{ diferencia_global_pct }}%
+          </span>
+        </div>
+        <div class="progress mt-2" style="height: 8px;">
           <div class="progress-bar {{ semaforo_global.bar }}" style="width: {{ barra_global }}%;"></div>
         </div>
       </div>
@@ -100,6 +118,69 @@
     </div>
   </div>
 
+  <!-- Bloque de Alertas Operativas (HU-19, HU-21, HU-31) -->
+  <div class="card shadow-sm border-0 rounded-4 mb-4 border-start border-4 {% if alertas_operativas.total_alertas %}border-danger{% else %}border-success{% endif %}">
+    <div class="card-body py-3">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+          <h6 class="fw-bold mb-0">Alertas Operativas del Período</h6>
+          <small class="text-muted">
+            Umbral de inactividad: {{ alertas_operativas.umbral_dias_sin_ingreso }} días hábiles sin ingreso válido · {{ dias_transcurridos }}/{{ dias_totales_periodo }} días hábiles transcurridos.
+          </small>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+          <span class="badge {% if alertas_operativas.total_compromisos_vencidos %}bg-danger{% else %}bg-secondary{% endif %} px-2 py-1">
+            Compromisos vencidos: {{ alertas_operativas.total_compromisos_vencidos }}
+          </span>
+          <span class="badge {% if alertas_operativas.total_pendientes_verificacion %}bg-warning text-dark{% else %}bg-secondary{% endif %} px-2 py-1">
+            Pendientes de verificación: {{ alertas_operativas.total_pendientes_verificacion }}
+          </span>
+          <span class="badge {% if alertas_operativas.total_rezagados %}bg-danger{% else %}bg-success{% endif %} px-2 py-1">
+            Funcionarios rezagados: {{ alertas_operativas.total_rezagados }}
+          </span>
+        </div>
+      </div>
+      {% if alertas_operativas.total_alertas %}
+      <div class="row g-3 small">
+        <div class="col-lg-6">
+          <div class="border rounded-3 p-2 h-100 bg-light">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <strong>Funcionarios bajo umbral / rezagados</strong>
+              <span class="text-muted">{{ alertas_operativas.total_rezagados }}</span>
+            </div>
+            {% for rz in alertas_operativas.funcionarios_rezagados %}
+              <div class="d-flex justify-content-between align-items-center py-1 border-top">
+                <span><strong>{{ rz.nombre }}</strong> · {{ rz.motivo_rezago }}</span>
+                <a href="{% url 'principal:panel' %}?funcionario={{ rz.id }}" class="btn btn-xs btn-link p-0 text-decoration-none">Revisar</a>
+              </div>
+            {% empty %}
+              <div class="text-muted">Sin funcionarios rezagados en este filtro.</div>
+            {% endfor %}
+          </div>
+        </div>
+        <div class="col-lg-6">
+          <div class="border rounded-3 p-2 h-100 bg-light">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <strong>Compromisos vencidos sin cierre</strong>
+              <a href="{% url 'principal:agenda' %}" class="text-decoration-none">Ir al Tubo</a>
+            </div>
+            {% for cv in alertas_operativas.compromisos_vencidos %}
+              <div class="d-flex justify-content-between align-items-center py-1 border-top">
+                <span class="text-truncate me-2"><strong>{{ cv.codigo }}</strong> · {{ cv.titulo|truncatechars:42 }}</span>
+                <span class="text-danger text-nowrap">{{ cv.fecha_limite|date:"d/m/Y"|default:"Vencido" }}</span>
+              </div>
+            {% empty %}
+              <div class="text-muted">No hay compromisos vencidos sin cierre en este período.</div>
+            {% endfor %}
+          </div>
+        </div>
+      </div>
+      {% else %}
+      <div class="small text-success fw-bold">Sin alertas operativas activas para el filtro actual.</div>
+      {% endif %}
+    </div>
+  </div>
+
 
   <div class="row row-cols-1 row-cols-lg-2 g-4 mb-4">
     <div class="col">
@@ -134,7 +215,7 @@
       <h5 class="mb-0 fw-bold">Detalle por Funcionario <span class="text-muted fw-normal fs-6">({% now "d M Y" %})</span></h5>
       <div class="d-flex gap-2">
         <input type="search" class="form-control form-control-sm" placeholder="Buscar funcionario..." data-filtro-tabla="tabla-equipo">
-        <button type="button" id="btn-exportar-csv" class="btn btn-outline-primary btn-sm text-nowrap">Exportar CSV</button>
+        <a href="{% url 'principal:exportar_informe_equipo' %}?periodo={{ periodo_activo.codigo }}{% if filtro_deleg %}&delegacion_id={{ filtro_deleg }}{% endif %}{% if filtro_func %}&funcionario_id={{ filtro_func }}{% endif %}{% if filtro_estado %}&estado={{ filtro_estado|urlencode }}{% endif %}" class="btn btn-outline-primary btn-sm text-nowrap">Exportar CSV</a>
       </div>
     </div>
 
@@ -144,7 +225,8 @@
           <tr>
             <th class="ps-4">Funcionario</th>
             <th>Semáforo</th>
-            <th>Cumplimiento</th>
+            <th>Cumplimiento vs Esperado</th>
+            <th>Actividad Reciente</th>
             <th>Carga / Válidas</th>
             <th>Ausencias / Ajustes</th>
             <th class="text-end pe-4">Detalle</th>
@@ -152,26 +234,43 @@
         </thead>
         <tbody>
           {% for p in equipo %}
-          <tr>
+          <tr {% if p.en_rezago %}class="table-danger bg-opacity-10"{% endif %}>
             <td class="ps-4">
               <div class="d-flex align-items-center gap-3">
                 <div class="bg-secondary bg-opacity-25 rounded-circle d-flex align-items-center justify-content-center fw-bold text-secondary" style="width: 38px; height: 38px;">
                   {{ p.iniciales }}
                 </div>
                 <div>
-                  <strong class="d-block">{{ p.nombre }}</strong>
+                  <strong class="d-block">
+                    {{ p.nombre }}
+                    {% if p.en_rezago %}
+                      <span class="badge bg-danger ms-1">Rezago</span>
+                    {% endif %}
+                  </strong>
                   <small class="text-muted">{{ p.cargo }} · {{ p.delegacion }}</small>
                 </div>
               </div>
             </td>
             <td><span class="badge rounded-pill {{ p.badge }}">{{ p.estado }}</span></td>
-            <td style="min-width: 170px;">
+            <td style="min-width: 190px;">
               <div class="d-flex justify-content-between small mb-1">
                 <strong>{{ p.porcentaje }}%</strong>
-                <span class="text-muted">mín {{ p.meta_minima }}%</span>
+                <span class="text-muted">esp. {{ p.meta_esperada_pct }}%</span>
+                <span class="{% if p.diferencia_meta_pct >= 0 %}text-success{% else %}text-danger{% endif %} fw-bold">
+                  {% if p.diferencia_meta_pct >= 0 %}+{% endif %}{{ p.diferencia_meta_pct }}%
+                </span>
               </div>
               <div class="progress" style="height: 6px;">
                 <div class="progress-bar {{ p.bar }}" style="width: {{ p.barra }}%;"></div>
+              </div>
+            </td>
+            <td class="small">
+              <div>
+                <strong>Último:</strong>
+                {% if p.ultimo_ingreso_valido %}{{ p.ultimo_ingreso_valido|date:"d/m/Y" }}{% else %}<span class="text-danger">Sin ingresos</span>{% endif %}
+              </div>
+              <div class="text-muted">
+                {{ p.dias_sin_ingreso }} d. háb. sin ingreso · {{ p.promedio_diario }}/día
               </div>
             </td>
             <td class="small">
@@ -191,7 +290,7 @@
           </tr>
           {% empty %}
           <tr>
-            <td colspan="6" class="text-center p-5 text-muted">No hay funcionarios registrados para el filtro seleccionado.</td>
+            <td colspan="7" class="text-center p-5 text-muted">No hay funcionarios registrados para el filtro seleccionado.</td>
           </tr>
           {% endfor %}
         </tbody>

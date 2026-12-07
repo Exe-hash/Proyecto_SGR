@@ -16,6 +16,13 @@ from django.utils import timezone
 from principal import urls as principal_urls
 from principal import views
 from principal.forms import AsignacionMetaForm, ROLES_BASE_SISTEMA, RolForm
+from principal.metricas import (
+    calcular_avance_esperado_periodo,
+    calcular_resumen_equipo,
+    calcular_resumen_funcionario,
+    clasificar_semaforo,
+    contar_dias_habiles,
+)
 from principal.models import (
     AjusteDesempeno,
     AsignacionMeta,
@@ -32,6 +39,7 @@ from principal.models import (
     JuntaVecinos,
     Observacion,
     PerfilUsuario,
+    RegistroAuditoria,
     SubtipoAtencion,
     Territorio,
     TipoAtencion,
@@ -45,6 +53,7 @@ from principal.reglas import (
     validar_limite_diario,
     validar_registro_editable,
     validar_semana_abierta,
+    validar_trimestre_abierto,
     vincular_vecino_a_organizacion,
 )
 
@@ -1398,3 +1407,551 @@ class Bloque2RolesDelegadoYCoordinadorTests(BaseSGRTestCase):
         call_command("cargar_datos_demo", stdout=out2)
         self.assertEqual(Group.objects.filter(name="Delegado").count(), 1)
         self.assertEqual(User.objects.filter(username="coord_demo").count(), 1)
+
+
+class Bloque3BrechasMVPYAjustesTests(BaseSGRTestCase):
+    """Pruebas del Bloque 3: Auditoría, Semáforo proporcional, Bloqueo cerrado, CSV, Rezago/Alertas y Ajustes."""
+
+    def test_auditoria_registra_operaciones_criticas_y_vista_solo_lectura_admin(self):
+        # 1. Validación de evidencia en /verificacion/
+        ev = Evidencia.objects.create(
+            codigo="EVI-AUD-01",
+            funcionario=self.func1,
+            estado="Pendiente",
+            fecha_registro=self.hoy,
+            item_medir="Atención",
+            solicitud="Solicitud auditable",
+            accion="Acción realizada",
+            contacto_nombre="Vecino",
+            contacto_telefono="+56911111111",
+            trimestre=self.trimestre_abierto,
+        )
+        self.client.force_login(self.sup_a)
+        self.client.post(
+            reverse("principal:verificacion"),
+            {
+                "tipo_registro": "evidencia",
+                "registro_id": str(ev.id),
+                "nuevo_estado": "Aprobada",
+                "observacion": "Respaldo conforme",
+            },
+        )
+        self.assertTrue(
+            RegistroAuditoria.objects.filter(
+                accion="VALIDACION",
+                entidad="Evidencia",
+                objeto_id="EVI-AUD-01",
+                usuario=self.sup_a,
+            ).exists()
+        )
+
+        # 2. Reasignación de compromiso en /agenda/
+        func_a2 = self._crear_usuario("func_a2_aud", "func.a2@test.cl", self.g_func, self.deleg_a)
+        comp = Compromiso.objects.create(
+            codigo="COM-AUD-01",
+            titulo="Compromiso auditable",
+            territorio=self.deleg_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Pendiente",
+            area="Gestión territorial",
+            solicitante="Vecino",
+            fecha=self.hoy,
+            plazo="5 días",
+            fecha_limite=self.hoy + timedelta(days=5),
+        )
+        self.client.post(
+            reverse("principal:agenda"),
+            {
+                "accion": "reasignar",
+                "codigo": comp.codigo,
+                "nuevo_responsable_id": str(func_a2.id),
+                "motivo_reasignacion": "Cobertura por licencia",
+            },
+        )
+        self.assertTrue(
+            RegistroAuditoria.objects.filter(
+                accion="REASIGNACION",
+                entidad="Compromiso",
+                objeto_id="COM-AUD-01",
+                usuario=self.sup_a,
+            ).exists()
+        )
+
+        # 3. Cierre y reapertura de trimestre por Coordinador
+        self.client.force_login(self.coord)
+        self.client.post(reverse("principal:catalogo_accion", args=["trimestres", self.trimestre_abierto.id]))
+        self.assertTrue(
+            RegistroAuditoria.objects.filter(
+                accion="CIERRE_TRIMESTRE",
+                entidad="Trimestre",
+                objeto_id=self.trimestre_abierto.codigo,
+                usuario=self.coord,
+            ).exists()
+        )
+        self.client.post(reverse("principal:catalogo_accion", args=["trimestres", self.trimestre_abierto.id]))
+        self.assertTrue(
+            RegistroAuditoria.objects.filter(
+                accion="REAPERTURA_TRIMESTRE",
+                entidad="Trimestre",
+                objeto_id=self.trimestre_abierto.codigo,
+                usuario=self.coord,
+            ).exists()
+        )
+
+        # 4. Edición de rol y baja lógica de usuario por Administrador
+        self.client.force_login(self.admin)
+        self.client.post(
+            reverse("principal:editar_usuario", args=[func_a2.id]),
+            {
+                "username": func_a2.username,
+                "email": func_a2.email,
+                "first_name": "Nombre",
+                "last_name": "Editado",
+                "is_active": "on",
+                "grupo": str(self.g_sup.id),
+                "delegacion": str(self.deleg_a.id),
+                "cargo": str(self.cargo_gestor.id),
+            },
+        )
+        self.assertTrue(
+            RegistroAuditoria.objects.filter(
+                accion="CAMBIO_ROL",
+                entidad="Usuario",
+                objeto_id=func_a2.username,
+                usuario=self.admin,
+            ).exists()
+        )
+        self.client.post(reverse("principal:desactivar_usuario", args=[func_a2.id]))
+        self.assertTrue(
+            RegistroAuditoria.objects.filter(
+                accion="BAJA_LOGICA",
+                entidad="Usuario",
+                objeto_id=func_a2.username,
+                usuario=self.admin,
+            ).exists()
+        )
+
+        # 5. Vista de auditoría solo lectura exclusiva para Administrador
+        url_aud = reverse("principal:auditoria_lista")
+        for usr_no_admin in (self.func1, self.sup_a, self.coord):
+            self.client.force_login(usr_no_admin)
+            self.assertEqual(self.client.get(url_aud).status_code, 403)
+
+        self.client.force_login(self.admin)
+        resp_aud = self.client.get(url_aud, {"entidad": "Trimestre", "accion": "REAPERTURA_TRIMESTRE"})
+        self.assertEqual(resp_aud.status_code, 200)
+        self.assertContains(resp_aud, "REAPERTURA_TRIMESTRE")
+        self.assertContains(resp_aud, self.trimestre_abierto.codigo)
+        main_html = resp_aud.content.decode("utf-8").split("<main", 1)[1]
+        self.assertNotIn('method="post"', main_html.lower())
+        self.assertNotIn("Eliminar", main_html)
+        self.assertNotIn("Editar", main_html)
+
+    def test_meta_esperada_dinamica_y_semaforo_proporcional_incluyendo_sin_iniciar(self):
+        # Lunes 2026-10-05 a Domingo 2026-10-11 -> 5 días hábiles
+        self.assertEqual(contar_dias_habiles(date(2026, 10, 5), date(2026, 10, 11)), 5)
+        # Sábado y domingo -> 0 días hábiles
+        self.assertEqual(contar_dias_habiles(date(2026, 10, 10), date(2026, 10, 11)), 0)
+
+        inicio = date(2026, 10, 1)
+        fin = date(2026, 12, 31)
+        # Antes del inicio: meta esperada 0.0% y semáforo neutro "Sin iniciar" (no Verde/Óptimo)
+        prog_antes = calcular_avance_esperado_periodo(inicio, fin, hoy=date(2026, 9, 25))
+        self.assertEqual(prog_antes["dias_transcurridos"], 0)
+        self.assertEqual(prog_antes["meta_esperada_pct"], 0.0)
+
+        sem_sin_iniciar = clasificar_semaforo(0.0, meta_esperada=0.0)
+        self.assertEqual(sem_sin_iniciar["estado"], "Sin iniciar")
+        self.assertEqual(sem_sin_iniciar["badge"], "bg-secondary")
+
+        # Regla proporcional: >= esperada Verde, [60%, 100%) Ámbar, <60% Rojo
+        self.assertEqual(clasificar_semaforo(50.0, meta_esperada=50.0)["estado"], "Óptimo")
+        self.assertEqual(clasificar_semaforo(30.0, meta_esperada=50.0)["estado"], "En riesgo")
+        self.assertEqual(clasificar_semaforo(29.9, meta_esperada=50.0)["estado"], "Crítico")
+
+        # Conserva comportamiento por defecto cuando meta_esperada=None
+        self.assertEqual(clasificar_semaforo(80.0, meta_minima=80)["estado"], "Óptimo")
+        self.assertEqual(clasificar_semaforo(60.0, meta_minima=80)["estado"], "En riesgo")
+        self.assertEqual(clasificar_semaforo(40.0, meta_minima=80)["estado"], "Crítico")
+
+        # Panel, Equipo y Coordinación renderizan meta esperada al día
+        self.client.force_login(self.func1)
+        resp_panel = self.client.get(reverse("principal:panel"))
+        self.assertEqual(resp_panel.status_code, 200)
+        self.assertContains(resp_panel, "Esperado al día:")
+
+        self.client.force_login(self.sup_a)
+        resp_equipo = self.client.get(reverse("principal:equipo"))
+        self.assertEqual(resp_equipo.status_code, 200)
+        self.assertContains(resp_equipo, "Esperado:")
+
+        self.client.force_login(self.coord)
+        resp_coord = self.client.get(reverse("principal:coordinacion"))
+        self.assertEqual(resp_coord.status_code, 200)
+        self.assertContains(resp_coord, "Esperado / Dif.")
+
+    def test_bloqueo_trimestre_cerrado_creacion_y_edicion_en_servidor(self):
+        # Cerrar el trimestre activo para probar bloqueo de creación y edición en todos los flujos
+        cat = CatalogoMeta.objects.create(codigo="M-CERR-01", nombre="Meta Cierre", cargo_sugerido=self.cargo_gestor, activa=True)
+        asig = AsignacionMeta.objects.create(
+            funcionario=self.func1,
+            trimestre=self.trimestre_abierto,
+            catalogo_meta=cat,
+            cantidad_exigida=10,
+            ponderacion=50,
+        )
+        ev = Evidencia.objects.create(
+            codigo="EVI-CERR-01",
+            funcionario=self.func1,
+            estado="Pendiente",
+            fecha_registro=self.hoy,
+            item_medir="Atención",
+            solicitud="Solicitud original",
+            accion="Acción original",
+            contacto_nombre="Vecino",
+            contacto_telefono="+56912345678",
+            trimestre=self.trimestre_abierto,
+        )
+        caso = CasoSocial.objects.create(
+            rut="15.555.444-3",
+            usuario_nombre="Persona Social",
+            telefono="+56988887777",
+            delegacion=self.deleg_a,
+            funcionario=self.func1,
+        )
+        gestion = GestionSocial.objects.create(
+            caso=caso,
+            sub_atencion="Orientación Social",
+            accion_realizada="Visita domiciliaria",
+            fecha_ejecucion=self.hoy,
+            detalle_accion="Detalle inicial",
+            validacion="Pendiente",
+        )
+
+        # Cerrar trimestre
+        self.trimestre_abierto.cerrado = True
+        self.trimestre_abierto.save(update_fields=["cerrado"])
+
+        with self.assertRaises(ValidationError):
+            validar_trimestre_abierto(trimestre=self.trimestre_abierto, contexto="prueba")
+
+        # 1. Funcionario no puede editar evidencia en trimestre cerrado
+        self.client.force_login(self.func1)
+        self.client.post(
+            reverse("principal:evidencias"),
+            {
+                "accion": "editar_evidencia",
+                "evidencia_id": str(ev.id),
+                "solicitud": "Intento modificado",
+                "accion_realizada": "Intento acción",
+                "contacto_nombre": "Vecino",
+                "contacto_telefono": "+56912345678",
+            },
+        )
+        ev.refresh_from_db()
+        self.assertEqual(ev.solicitud, "Solicitud original")
+
+        # 2. Funcionario social no puede actualizar gestión en trimestre cerrado
+        self.client.force_login(self.func1)
+        self.client.post(
+            reverse("principal:editar_caso_social"),
+            {
+                "caso_id": str(caso.id),
+                "modo": "actualizar_gestion",
+                "gestion_id": str(gestion.id),
+                "sub_atencion": "Orientación Social",
+                "accion_realizada": "Visita domiciliaria",
+                "detalle_accion": "Intento editar en cerrado",
+            },
+        )
+        gestion.refresh_from_db()
+        self.assertEqual(gestion.detalle_accion, "Detalle inicial")
+
+        # 3. Delegado no puede dictaminar evidencia ni gestión, ni registrar ausencia ni ajuste en trimestre cerrado
+        self.client.force_login(self.sup_a)
+        self.client.post(
+            reverse("principal:verificacion"),
+            {"tipo_registro": "evidencia", "registro_id": str(ev.id), "nuevo_estado": "Aprobada"},
+        )
+        ev.refresh_from_db()
+        self.assertEqual(ev.estado, "Pendiente")
+
+        self.client.post(
+            reverse("principal:verificacion"),
+            {"tipo_registro": "social", "registro_id": str(gestion.id), "nuevo_estado": "Aprobada"},
+        )
+        gestion.refresh_from_db()
+        self.assertEqual(gestion.validacion, "Pendiente")
+
+        self.client.post(
+            reverse("principal:registrar_ausencia"),
+            {
+                "funcionario_id": str(self.func1.id),
+                "trimestre_id": str(self.trimestre_abierto.id),
+                "tipo_ausencia": "Vacaciones",
+                "fecha_inicio": self.hoy.isoformat(),
+                "fecha_termino": self.hoy.isoformat(),
+                "dias_descontados": "1",
+            },
+        )
+        self.assertEqual(Ausencia.objects.filter(trimestre=self.trimestre_abierto).count(), 0)
+
+        self.client.post(
+            reverse("principal:registrar_ajuste_desempeno"),
+            {
+                "funcionario_id": str(self.func1.id),
+                "trimestre_id": str(self.trimestre_abierto.id),
+                "tipo": "Penalización",
+                "porcentaje_ajuste": "5",
+                "motivo": "Intento en trimestre cerrado",
+            },
+        )
+        self.assertEqual(AjusteDesempeno.objects.filter(trimestre=self.trimestre_abierto).count(), 0)
+
+        # 4. Coordinador no puede crear, editar ni eliminar AsignacionMeta en trimestre cerrado
+        cat2 = CatalogoMeta.objects.create(codigo="M-CERR-02", nombre="Meta 2", cargo_sugerido=self.cargo_gestor, activa=True)
+        form_crear = AsignacionMetaForm(
+            data={
+                "funcionario": self.func1.id,
+                "trimestre": self.trimestre_abierto.id,
+                "catalogo_meta": cat2.id,
+                "cantidad_exigida": 5,
+                "ponderacion": 20,
+                "tope_cumplimiento": 120,
+            }
+        )
+        self.assertFalse(form_crear.is_valid())
+        self.assertIn("trimestre", form_crear.errors)
+
+        form_editar = AsignacionMetaForm(
+            data={
+                "funcionario": self.func1.id,
+                "trimestre": self.trimestre_abierto.id,
+                "catalogo_meta": cat.id,
+                "cantidad_exigida": 99,
+                "ponderacion": 50,
+                "tope_cumplimiento": 120,
+            },
+            instance=asig,
+        )
+        self.assertFalse(form_editar.is_valid())
+
+        self.client.force_login(self.coord)
+        self.client.post(reverse("principal:catalogo_accion", args=["asignaciones-meta", asig.id]))
+        self.assertTrue(AsignacionMeta.objects.filter(pk=asig.id).exists())
+
+    def test_rezago_por_dias_habiles_y_alertas_operativas(self):
+        # Trimestre con fechas controladas (lunes a viernes)
+        t_ctrl = Trimestre.objects.create(
+            codigo="2026-CTRL",
+            nombre="Trimestre Control Rezago",
+            fecha_inicio=date(2026, 3, 2),   # Lunes
+            fecha_termino=date(2026, 5, 29), # Viernes
+            dias_computables=65,
+            cerrado=False,
+        )
+        cat = CatalogoMeta.objects.create(codigo="M-REZ-01", nombre="Meta Rezago", cargo_sugerido=self.cargo_gestor, activa=True)
+        asig = AsignacionMeta.objects.create(
+            funcionario=self.func1,
+            trimestre=t_ctrl,
+            catalogo_meta=cat,
+            cantidad_exigida=10,
+            ponderacion=100,
+        )
+        # Último ingreso válido el viernes 2026-03-13 (suficiente para estar sobre la meta esperada)
+        for i in range(4):
+            Evidencia.objects.create(
+                codigo=f"EVI-REZ-{i}",
+                funcionario=self.func1,
+                estado="Aprobada",
+                fecha_registro=date(2026, 3, 13),  # Viernes
+                item_medir=cat.nombre,
+                solicitud=f"Sol {i}",
+                accion="Acción",
+                contacto_nombre="Vecino",
+                contacto_telefono="+56912345678",
+                trimestre=t_ctrl,
+                asignacion_meta=asig,
+            )
+
+        # Al martes 2026-03-17 pasaron solo 2 días hábiles (lun 16 y mar 17): NO debe marcar rezago por fin de semana
+        res_martes = calcular_resumen_funcionario(
+            self.func1, t_ctrl.fecha_inicio, t_ctrl.fecha_termino, hoy=date(2026, 3, 17)
+        )
+        self.assertEqual(res_martes["ultimo_ingreso_valido"], date(2026, 3, 13))
+        self.assertEqual(res_martes["dias_sin_ingreso"], 2)
+        self.assertFalse(res_martes["en_rezago"])
+
+        # Al viernes 2026-03-20 pasaron 5 días hábiles (lun 16..vie 20): SÍ debe marcar rezago
+        res_viernes = calcular_resumen_funcionario(
+            self.func1, t_ctrl.fecha_inicio, t_ctrl.fecha_termino, hoy=date(2026, 3, 20)
+        )
+        self.assertEqual(res_viernes["dias_sin_ingreso"], 5)
+        self.assertTrue(res_viernes["en_rezago"])
+
+        # Crear compromiso vencido y evidencia pendiente para verificar alertas_operativas
+        Compromiso.objects.create(
+            codigo="COM-VENC-ALERT",
+            titulo="Compromiso vencido alerta",
+            territorio=self.deleg_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Pendiente",
+            area="Territorial",
+            solicitante="Vecino",
+            fecha=date(2026, 3, 5),
+            plazo="5 días",
+            fecha_limite=date(2026, 3, 10),
+        )
+        Evidencia.objects.create(
+            codigo="EVI-PEND-ALERT",
+            funcionario=self.func1,
+            estado="Pendiente",
+            fecha_registro=date(2026, 3, 18),
+            item_medir=cat.nombre,
+            solicitud="Pendiente revisión",
+            accion="Acción",
+            trimestre=t_ctrl,
+        )
+
+        res_eq = calcular_resumen_equipo(
+            User.objects.filter(pk=self.func1.id),
+            t_ctrl.fecha_inicio,
+            t_ctrl.fecha_termino,
+            delegacion=self.deleg_a,
+            hoy=date(2026, 3, 20),
+        )
+        alertas = res_eq["alertas_operativas"]
+        self.assertEqual(alertas["total_compromisos_vencidos"], 1)
+        self.assertEqual(alertas["total_evidencias_pendientes"], 1)
+        self.assertEqual(alertas["total_rezagados"], 1)
+
+    def test_exportar_informe_csv_filtros_combinables_y_encabezados(self):
+        self.client.force_login(self.coord)
+        resp = self.client.get(
+            reverse("principal:exportar_informe_equipo"),
+            {
+                "delegacion_id": str(self.deleg_a.id),
+                "funcionario_id": str(self.func1.id),
+                "estado": "Crítico",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        # Verificar BOM UTF-8
+        self.assertTrue(resp.content.startswith(b"\xef\xbb\xbf"))
+        contenido = resp.content.decode("utf-8-sig")
+        self.assertIn("Funcionario filtrado", contenido)
+        self.assertIn("Estado semáforo filtrado;Crítico", contenido)
+        self.assertIn("Meta esperada al día", contenido)
+        self.assertIn("Días Hábiles sin Ingreso", contenido)
+        self.assertIn("Promedio Diario", contenido)
+        self.assertNotIn(self.func2.username, contenido)
+
+    def test_organizaciones_comunales_permisos_admin_vs_delegado_y_causales_ausencia(self):
+        tipo_func, _ = TipoOrganizacion.objects.get_or_create(
+            nombre="Organización Comunitaria Funcional", defaults={"activo": True}
+        )
+
+        # 1. Administrador crea organización comunal (territorio=None)
+        self.client.force_login(self.admin)
+        resp_crear = self.client.post(
+            reverse("principal:organizacion_crear"),
+            {
+                "nombre": "Agrupación Comunal Sin Sector",
+                "tipo": str(tipo_func.id),
+                "territorio": "",
+                "direccion": "La Serena",
+                "socios_activos": "25",
+                "activa": "on",
+            },
+        )
+        self.assertEqual(resp_crear.status_code, 302)
+        org_comunal = JuntaVecinos.objects.get(nombre="Agrupación Comunal Sin Sector")
+        self.assertIsNone(org_comunal.territorio)
+        self.assertIn("Alcance comunal", str(org_comunal))
+
+        # 2. Delegado PUEDE ver la organización comunal y vincular vecinos a ella
+        self.client.force_login(self.sup_a)
+        resp_lista = self.client.get(reverse("principal:organizaciones_lista"), {"territorio_id": "comunal"})
+        self.assertEqual(resp_lista.status_code, 200)
+        self.assertContains(resp_lista, "Agrupación Comunal Sin Sector")
+        self.assertContains(resp_lista, "Alcance comunal")
+
+        vecino = Vecino.objects.create(rut="18.111.222-3", nombre_completo="Vecino Comunal", telefono="+56912340000")
+        vinc = vincular_vecino_a_organizacion(vecino, org_comunal.id)
+        self.assertEqual(vinc.id, org_comunal.id)
+
+        # 3. Delegado recibe 403 al intentar crear, editar o desactivar organización sin territorio
+        resp_del_crear = self.client.post(
+            reverse("principal:organizacion_crear"),
+            {
+                "nombre": "Intento Comunal Delegado",
+                "tipo": str(tipo_func.id),
+                "territorio": "",
+                "socios_activos": "10",
+                "activa": "on",
+            },
+        )
+        self.assertEqual(resp_del_crear.status_code, 403)
+        self.assertFalse(JuntaVecinos.objects.filter(nombre="Intento Comunal Delegado").exists())
+
+        self.assertEqual(
+            self.client.post(
+                reverse("principal:organizacion_editar", args=[org_comunal.id]),
+                {"nombre": "Hack", "tipo": str(tipo_func.id), "territorio": "", "socios_activos": "10", "activa": "on"},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(reverse("principal:organizacion_toggle_estado", args=[org_comunal.id])).status_code,
+            403,
+        )
+
+        # 4. Administrador SÍ puede desactivar la organización comunal
+        self.client.force_login(self.admin)
+        self.assertEqual(
+            self.client.post(reverse("principal:organizacion_toggle_estado", args=[org_comunal.id])).status_code,
+            302,
+        )
+        org_comunal.refresh_from_db()
+        self.assertFalse(org_comunal.activa)
+
+        # 5. Causales de Ausencia: default válido y validación en servidor
+        aus_default = Ausencia.objects.create(
+            funcionario=self.func1,
+            trimestre=self.trimestre_abierto,
+            fecha_inicio=self.hoy,
+            fecha_termino=self.hoy,
+            dias_descontados=1,
+            registrado_por=self.sup_a,
+        )
+        self.assertEqual(aus_default.tipo_ausencia, "Día Libre")
+
+        self.client.force_login(self.sup_a)
+        self.client.post(
+            reverse("principal:registrar_ausencia"),
+            {
+                "funcionario_id": str(self.func1.id),
+                "trimestre_id": str(self.trimestre_abierto.id),
+                "tipo_ausencia": "Causal Inventada",
+                "fecha_inicio": self.hoy.isoformat(),
+                "fecha_termino": self.hoy.isoformat(),
+                "dias_descontados": "1",
+            },
+        )
+        self.assertFalse(Ausencia.objects.filter(tipo_ausencia="Causal Inventada").exists())
+
+        # 6. cargar_datos_demo precarga los 6 tipos exactos y organización comunal de forma idempotente
+        call_command("cargar_datos_demo", stdout=StringIO())
+        tipos_esperados = {
+            "Junta de Vecinos",
+            "Organización Comunitaria Funcional",
+            "Club de Adulto Mayor",
+            "Organización Deportiva",
+            "Centro de Madres / Cultural / Agrupación Juvenil",
+            "Comité de Vecinos / Allegados / Seguridad",
+        }
+        tipos_en_bd = set(TipoOrganizacion.objects.values_list("nombre", flat=True))
+        self.assertTrue(tipos_esperados.issubset(tipos_en_bd))
+        self.assertTrue(JuntaVecinos.objects.filter(territorio__isnull=True).exists())

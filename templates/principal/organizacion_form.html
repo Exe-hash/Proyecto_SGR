@@ -28,8 +28,13 @@
         </div>
 
         <div class="col-md-5">
-          <label class="form-label small fw-bold">Territorio / Delegación *</label>
+          <label class="form-label small fw-bold">
+            Territorio / Delegación{% if not es_admin_org %} *{% endif %}
+          </label>
           {{ form.territorio }}
+          {% if es_admin_org %}
+            <small class="text-muted">Déjalo vacío para organizaciones comunitarias funcionales de alcance comunal.</small>
+          {% endif %}
           {% if form.territorio.errors %}<div class="text-danger small mt-1">{{ form.territorio.errors.0 }}</div>{% endif %}
         </div>
         <div class="col-md-5">
