@@ -37,6 +37,9 @@
             <option value="{{ est }}" {% if filtro_estado == est %}selected{% endif %}>{{ est }}</option>
           {% endfor %}
         </select>
+        {% if tiene_filtros_activos %}
+          <a href="{% url 'principal:equipo' %}" class="btn btn-sm btn-outline-secondary fw-semibold">Limpiar filtros</a>
+        {% endif %}
       </form>
 
       <a href="{% url 'principal:exportar_informe_equipo' %}?periodo={{ periodo_activo.codigo }}{% if filtro_deleg %}&delegacion_id={{ filtro_deleg }}{% endif %}{% if filtro_func %}&funcionario_id={{ filtro_func }}{% endif %}{% if filtro_estado %}&estado={{ filtro_estado|urlencode }}{% endif %}" class="btn btn-sm btn-outline-dark fw-bold">
@@ -44,27 +47,31 @@
       </a>
 
       {% if puede_gestionar_equipo %}
-      <button type="button" class="btn btn-sm btn-outline-secondary fw-bold" data-bs-toggle="modal" data-bs-target="#modalAusencia">
+      <button type="button" class="btn btn-sm btn-outline-secondary fw-bold" {% if not trimestre_cerrado %}data-bs-toggle="modal" data-bs-target="#modalAusencia"{% else %}disabled title="Trimestre cerrado — modo solo lectura"{% endif %}>
         + Informar Ausencia
       </button>
-      <button type="button" class="btn btn-sm btn-danger fw-bold" style="background-color: #ad0007;" data-bs-toggle="modal" data-bs-target="#modalAjuste">
+      <button type="button" class="btn btn-sm btn-danger fw-bold" style="background-color: #ad0007;" {% if not trimestre_cerrado %}data-bs-toggle="modal" data-bs-target="#modalAjuste"{% else %}disabled title="Trimestre cerrado — modo solo lectura"{% endif %}>
         + Felicitación / Reclamo
       </button>
       {% endif %}
     </div>
   </div>
 
+  {% include "principal/partials/banner_trimestre_cerrado.html" %}
+
 
   <div class="row row-cols-1 row-cols-sm-2 row-cols-xl-4 g-4 align-items-stretch mb-4">
     <div class="col">
       <div class="card shadow-sm border-0 rounded-4 h-100 d-flex flex-column equipo-kpi-card">
-        <h6 class="equipo-kpi-title">Semáforo de Delegación</h6>
+        <h6 class="equipo-kpi-title">
+          <span class="help-hint" title="Promedio de cumplimiento real de los funcionarios frente a la meta esperada al día">Semáforo de Delegación</span>
+        </h6>
         <div class="d-flex align-items-center justify-content-between gap-2 my-auto">
           <span class="equipo-kpi-value text-dark">{{ avance_global }}%</span>
           <span class="badge {{ semaforo_global.badge }} px-2 py-1">{{ semaforo_global.estado }}</span>
         </div>
         <div class="d-flex justify-content-between small mt-2">
-          <span class="text-muted">Esperado: <strong>{{ meta_esperada_pct }}%</strong></span>
+          <span class="text-muted help-hint" title="Meta esperada al día: avance proporcional esperado según los días hábiles transcurridos del trimestre">Esperado: <strong>{{ meta_esperada_pct }}%</strong></span>
           <span class="{% if diferencia_global_pct >= 0 %}text-success{% else %}text-danger{% endif %} fw-bold">
             {% if diferencia_global_pct >= 0 %}+{% endif %}{{ diferencia_global_pct }}%
           </span>
@@ -103,7 +110,9 @@
 
     <div class="col">
       <div class="card shadow-sm border-0 rounded-4 h-100 d-flex flex-column equipo-kpi-card">
-        <h6 class="equipo-kpi-title">Tubos del Período</h6>
+        <h6 class="equipo-kpi-title">
+          <span class="help-hint" title="Compromisos del Tubo de Seguimiento y cartas de Oficina de Partes registrados en el período">Tubos del Período</span>
+        </h6>
         <div class="equipo-kpi-split my-auto">
           <div>
             <span class="equipo-kpi-value text-primary">{{ total_compromisos }}</span>
@@ -114,6 +123,7 @@
             <span class="equipo-kpi-sub">Cartas</span>
           </div>
         </div>
+        <span class="equipo-kpi-sub mt-2">Compromisos y cartas en seguimiento</span>
       </div>
     </div>
   </div>
@@ -224,8 +234,8 @@
         <thead class="table-light">
           <tr>
             <th class="ps-4">Funcionario</th>
-            <th>Semáforo</th>
-            <th>Cumplimiento vs Esperado</th>
+            <th><span class="help-hint" title="Óptimo: igual o sobre la meta esperada al día; En riesgo: 60% a 99% de lo esperado; Crítico: bajo 60%">Semáforo</span></th>
+            <th><span class="help-hint" title="Meta esperada al día: avance proporcional esperado según los días hábiles transcurridos del trimestre">Cumplimiento vs Esperado</span></th>
             <th>Actividad Reciente</th>
             <th>Carga / Válidas</th>
             <th>Ausencias / Ajustes</th>
@@ -352,6 +362,7 @@
       <form method="post" action="{% url 'principal:registrar_ajuste_desempeno' %}" enctype="multipart/form-data">
         {% csrf_token %}
         <div class="modal-body">
+          <fieldset {% if trimestre_cerrado %}disabled{% endif %}>
           <p class="text-muted small">Al guardar, el sistema notificará automáticamente por correo al funcionario y ajustará su semáforo.</p>
           <div class="mb-3">
             <label class="form-label small fw-bold">Funcionario *</label>
@@ -392,10 +403,11 @@
             <input type="file" name="archivo_respaldo" id="ajuste-respaldo-input" class="form-control" accept=".pdf,.jpg,.jpeg,.png" required>
             <small class="text-muted">Obligatorio para felicitaciones.</small>
           </div>
+          </fieldset>
         </div>
         <div class="modal-footer border-top-0">
           <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancelar</button>
-          <button type="submit" class="btn btn-danger fw-bold" style="background-color: #ad0007;">Guardar y Notificar</button>
+          <button type="submit" class="btn btn-danger fw-bold" style="background-color: #ad0007;" {% if trimestre_cerrado %}disabled{% endif %}>Guardar y Notificar</button>
         </div>
       </form>
     </div>
@@ -413,6 +425,7 @@
       <form method="post" action="{% url 'principal:registrar_ausencia' %}">
         {% csrf_token %}
         <div class="modal-body">
+          <fieldset {% if trimestre_cerrado %}disabled{% endif %}>
           <div class="mb-3">
             <label class="form-label small fw-bold">Funcionario *</label>
             <select name="funcionario_id" class="form-select" required>
@@ -459,10 +472,11 @@
             <label class="form-label small fw-bold">Observación</label>
             <textarea name="observacion" class="form-control" rows="2"></textarea>
           </div>
+          </fieldset>
         </div>
         <div class="modal-footer border-top-0">
           <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancelar</button>
-          <button type="submit" class="btn btn-danger fw-bold" style="background-color: #ad0007;">Registrar y Ajustar Metas</button>
+          <button type="submit" class="btn btn-danger fw-bold" style="background-color: #ad0007;" {% if trimestre_cerrado %}disabled{% endif %}>Registrar y Ajustar Metas</button>
         </div>
       </form>
     </div>
@@ -510,10 +524,49 @@ document.addEventListener("DOMContentLoaded", function () {
   if (!raw || typeof Chart === "undefined") return;
   const data = JSON.parse(raw.textContent);
 
+  function dividirEtiquetaHorizontal(texto, maxPorLinea, maxLineas) {
+    const limpio = String(texto || "").trim().replace(/\s+/g, " ");
+    if (!limpio) return [""];
+    const limiteBase = maxPorLinea || 14;
+    const topeLineas = maxLineas || 3;
+    const palabras = limpio.split(" ");
+
+    function agrupar(ancho) {
+      const filas = [];
+      let actual = "";
+      for (let i = 0; i < palabras.length; i++) {
+        const palabra = palabras[i];
+        const candidato = actual ? actual + " " + palabra : palabra;
+        if (!actual || candidato.length <= ancho) {
+          actual = candidato;
+        } else {
+          filas.push(actual);
+          actual = palabra;
+        }
+      }
+      if (actual) filas.push(actual);
+      return filas;
+    }
+
+    let lineas = agrupar(limiteBase);
+    if (lineas.length > topeLineas) {
+      let ancho = Math.max(limiteBase + 2, Math.ceil(limpio.length / topeLineas));
+      while (lineas.length > topeLineas && ancho < limpio.length) {
+        lineas = agrupar(ancho);
+        ancho += 2;
+      }
+      if (lineas.length > topeLineas) {
+        lineas = lineas.slice(0, topeLineas - 1).concat([lineas.slice(topeLineas - 1).join(" ")]);
+      }
+    }
+    return lineas;
+  }
+
+  const semaforoLabelsCompletas = data.semaforo_equipo.labels.length ? data.semaforo_equipo.labels : ["Sin datos"];
   new Chart(document.getElementById("chartEquipoSemaforo"), {
     type: "bar",
     data: {
-      labels: data.semaforo_equipo.labels.length ? data.semaforo_equipo.labels : ["Sin datos"],
+      labels: semaforoLabelsCompletas.map(l => dividirEtiquetaHorizontal(l, 14, 3)),
       datasets: [{
         label: "% Cumplimiento",
         data: data.semaforo_equipo.values.length ? data.semaforo_equipo.values : [0],
@@ -524,15 +577,36 @@ document.addEventListener("DOMContentLoaded", function () {
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      scales: { y: { beginAtZero: true, max: 120 } },
-      plugins: { legend: { display: false } }
+      scales: {
+        x: {
+          ticks: {
+            maxRotation: 0,
+            minRotation: 0,
+            autoSkip: false,
+            font: { size: 11 }
+          }
+        },
+        y: { beginAtZero: true, max: 120 }
+      },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: function (items) {
+              if (!items.length) return "";
+              return semaforoLabelsCompletas[items[0].dataIndex] || "";
+            }
+          }
+        }
+      }
     }
   });
 
+  const cargaLabelsCompletas = data.carga_trabajo.labels.length ? data.carga_trabajo.labels : ["Sin datos"];
   new Chart(document.getElementById("chartEquipoCarga"), {
     type: "bar",
     data: {
-      labels: data.carga_trabajo.labels.length ? data.carga_trabajo.labels : ["Sin datos"],
+      labels: cargaLabelsCompletas.map(l => dividirEtiquetaHorizontal(l, 14, 3)),
       datasets: [
         { label: "Total registradas", data: data.carga_trabajo.registradas, backgroundColor: "#6c757d", borderRadius: 4 },
         { label: "Aprobadas válidas", data: data.carga_trabajo.validas, backgroundColor: "#198754", borderRadius: 4 }
@@ -541,7 +615,27 @@ document.addEventListener("DOMContentLoaded", function () {
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+      scales: {
+        x: {
+          ticks: {
+            maxRotation: 0,
+            minRotation: 0,
+            autoSkip: false,
+            font: { size: 11 }
+          }
+        },
+        y: { beginAtZero: true, ticks: { precision: 0 } }
+      },
+      plugins: {
+        tooltip: {
+          callbacks: {
+            title: function (items) {
+              if (!items.length) return "";
+              return cargaLabelsCompletas[items[0].dataIndex] || "";
+            }
+          }
+        }
+      }
     }
   });
 
@@ -557,7 +651,10 @@ document.addEventListener("DOMContentLoaded", function () {
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+      scales: {
+        x: { ticks: { maxRotation: 0, minRotation: 0, autoSkip: false } },
+        y: { beginAtZero: true, ticks: { precision: 0 } }
+      }
     }
   });
 

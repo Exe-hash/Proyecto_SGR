@@ -40,7 +40,7 @@
               <div class="d-inline-flex gap-1">
                 <a href="{% url 'principal:catalogo_editar' slug fila.pk %}" class="btn btn-sm btn-outline-primary">Editar</a>
                 <form method="post" action="{% url 'principal:catalogo_accion' slug fila.pk %}" class="m-0"
-                  {% if fila.es_borrado %}onsubmit="return confirm('¿Seguro que deseas eliminar este registro?');"{% endif %}>
+                  {% if fila.confirm_msg %}onsubmit="return confirm('{{ fila.confirm_msg|escapejs }}');"{% endif %}>
                   {% csrf_token %}
                   <button type="submit" class="btn btn-sm {{ fila.accion_clase }}">{{ fila.accion_label }}</button>
                 </form>

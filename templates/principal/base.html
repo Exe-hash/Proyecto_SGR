@@ -113,7 +113,10 @@
       {% if puede_ver_agenda %}
       <a href="{% url 'principal:agenda' %}" class="nav-link {% if pagina == 'agenda' %}active{% endif %}">
         <svg class="icon" aria-hidden="true"><use href="#icon-calendar"></use></svg>
-        Agenda Colectiva
+        <span>Agenda Colectiva</span>
+        {% if badge_agenda_vencidos > 0 %}
+        <span class="sidebar-badge sidebar-badge--danger" title="{{ badge_agenda_vencidos }} compromiso(s) abierto(s) vencido(s)">{{ badge_agenda_vencidos }}</span>
+        {% endif %}
       </a>
       {% endif %}
 
@@ -148,7 +151,10 @@
       {% if puede_verificar_evidencias %}
       <a href="{% url 'principal:verificacion' %}" class="nav-link {% if pagina == 'verificacion' %}active{% endif %}">
         <svg class="icon" aria-hidden="true"><use href="#icon-check"></use></svg>
-        Verificación
+        <span>Verificación</span>
+        {% if badge_verificacion_pendientes > 0 %}
+        <span class="sidebar-badge" title="{{ badge_verificacion_pendientes }} registro(s) pendiente(s) de verificación">{{ badge_verificacion_pendientes }}</span>
+        {% endif %}
       </a>
       {% endif %}
 

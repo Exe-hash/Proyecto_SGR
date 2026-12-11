@@ -15,7 +15,13 @@
         <input type="search" placeholder="Buscar código, RUT o solicitante…" id="board-search">
       </label>
       {% if puede_registrar_actividades %}
-        <a class="button primary" href="{% url 'principal:actividades' %}">＋ &nbsp; Registrar actividad</a>
+        {% if trimestre_cerrado %}
+          <button type="button" class="button secondary" disabled title="Trimestre cerrado — modo solo lectura">+ Nueva tarea propia</button>
+          <button type="button" class="button primary" disabled title="Trimestre cerrado — modo solo lectura">+ Registrar actividad</button>
+        {% else %}
+          <button type="button" class="button secondary" data-bs-toggle="modal" data-bs-target="#modalTareaPropia">+ Nueva tarea propia</button>
+          <a class="button primary" href="{% url 'principal:actividades' %}">+ Registrar actividad</a>
+        {% endif %}
       {% endif %}
     {% else %}
       <label class="search">
@@ -23,12 +29,14 @@
         <span class="sr-only">Buscar carta</span>
         <input type="search" placeholder="Buscar código, N°, RUT o remite…" id="cartas-search" data-filtro-tabla="tabla-cartas">
       </label>
-      <button type="button" class="button primary" data-bs-toggle="modal" data-bs-target="#modalNuevaCarta">
-        ＋ &nbsp; Nueva Carta
+      <button type="button" class="button primary" {% if not trimestre_cerrado %}data-bs-toggle="modal" data-bs-target="#modalNuevaCarta"{% else %}disabled title="Trimestre cerrado — modo solo lectura"{% endif %}>
+        + Nueva Carta
       </button>
     {% endif %}
   </div>
 </div>
+
+{% include "principal/partials/banner_trimestre_cerrado.html" %}
 
 
 <ul class="nav nav-tabs mb-3">
@@ -53,7 +61,7 @@
     {% if es_superusuario %}
     <div class="col-md-2">
       <label class="form-label small fw-bold mb-1">Delegación</label>
-      <select name="delegacion_id" class="form-select form-select-sm">
+      <select name="delegacion_id" class="form-select form-select-sm" onchange="this.form.submit()">
         <option value="">Todas</option>
         {% for d in delegaciones_filtro %}
           <option value="{{ d.id }}" {% if filtro_deleg == d.id|stringformat:"s" %}selected{% endif %}>{{ d.nombre }}</option>
@@ -64,7 +72,7 @@
 
     <div class="col-md-2">
       <label class="form-label small fw-bold mb-1">Funcionario</label>
-      <select name="funcionario_id" class="form-select form-select-sm">
+      <select name="funcionario_id" class="form-select form-select-sm" onchange="this.form.submit()">
         <option value="">Todos</option>
         {% for f in funcionarios_filtro %}
           <option value="{{ f.id }}" {% if filtro_func == f.id|stringformat:"s" %}selected{% endif %}>{{ f.get_full_name|default:f.username }}</option>
@@ -74,17 +82,17 @@
 
     <div class="col-md-2">
       <label class="form-label small fw-bold mb-1">Desde</label>
-      <input type="date" name="fecha_desde" class="form-control form-control-sm" value="{{ fecha_desde|date:'Y-m-d' }}">
+      <input type="date" name="fecha_desde" class="form-control form-control-sm" value="{{ fecha_desde|date:'Y-m-d' }}" onchange="this.form.submit()">
     </div>
 
     <div class="col-md-2">
       <label class="form-label small fw-bold mb-1">Hasta</label>
-      <input type="date" name="fecha_hasta" class="form-control form-control-sm" value="{{ fecha_hasta|date:'Y-m-d' }}">
+      <input type="date" name="fecha_hasta" class="form-control form-control-sm" value="{{ fecha_hasta|date:'Y-m-d' }}" onchange="this.form.submit()">
     </div>
 
     <div class="col-md-2">
       <label class="form-label small fw-bold mb-1">Estado</label>
-      <select name="estado" class="form-select form-select-sm">
+      <select name="estado" class="form-select form-select-sm" onchange="this.form.submit()">
         <option value="">Todos</option>
         {% if tab_activo == 'seguimiento' %}
           <option value="Pendiente" {% if filtro_estado == 'Pendiente' %}selected{% endif %}>Pendiente</option>
@@ -103,7 +111,7 @@
     {% if tab_activo == 'seguimiento' %}
     <div class="col-md-2">
       <label class="form-label small fw-bold mb-1">Sector</label>
-      <select name="sector_id" class="form-select form-select-sm">
+      <select name="sector_id" class="form-select form-select-sm" onchange="this.form.submit()">
         <option value="">Todos</option>
         {% for t in territorios_filtro %}
           <option value="{{ t.id }}" {% if filtro_sector == t.id|stringformat:"s" %}selected{% endif %}>{{ t.nombre }}</option>
@@ -114,7 +122,9 @@
 
     <div class="col-auto d-flex gap-2">
       <button type="submit" class="btn btn-sm btn-danger fw-bold" style="background-color: #ad0007;">Filtrar</button>
-      <a href="{% url 'principal:agenda' %}?tab={{ tab_activo }}" class="btn btn-sm btn-light border">Limpiar</a>
+      {% if tiene_filtros_activos %}
+        <a href="{% url 'principal:agenda' %}?tab={{ tab_activo }}" class="btn btn-sm btn-outline-secondary fw-semibold">Limpiar filtros</a>
+      {% endif %}
     </div>
   </div>
 </form>
@@ -194,11 +204,19 @@
     <p>Código: <strong id="detail-code"></strong></p>
     <input type="hidden" name="codigo" id="hidden-detail-code">
 
+    <div id="drawer-autogestionada-badge" class="mb-2 d-none">
+      <span class="badge bg-light text-secondary border">Autogestionada · Sin puntaje</span>
+    </div>
     <div id="drawer-deadline-alert" class="alert py-2 small d-none"></div>
     <div id="drawer-readonly-alert" class="alert alert-warning py-2 small d-none"></div>
+    <div id="drawer-evidencia-link-wrap" class="mb-2 d-none">
+      <a id="drawer-evidencia-link" href="#" class="btn btn-sm btn-outline-danger w-100 fw-semibold">
+        Registrar evidencia
+      </a>
+    </div>
 
     <label>Estado Actual
-      <select id="detail-state" name="nuevo_estado">
+      <select id="detail-state" name="nuevo_estado" {% if trimestre_cerrado %}disabled{% endif %}>
         <option value="Pendiente">Pendiente</option>
         <option value="En proceso">En proceso</option>
         <option value="Vencido" hidden>Vencido</option>
@@ -229,8 +247,8 @@
 
     <div class="drawer-observation" id="drawer-edit-controls">
       <label class="sr-only" for="drawer-comment">Nueva observación</label>
-      <input id="drawer-comment" name="observacion" placeholder="Nueva observación o avance…">
-      <button type="submit" class="button primary" id="add-comment">Guardar</button>
+      <input id="drawer-comment" name="observacion" placeholder="Nueva observación o avance…" {% if trimestre_cerrado %}disabled{% endif %}>
+      <button type="submit" class="button primary" id="add-comment" {% if trimestre_cerrado %}disabled{% endif %}>Guardar</button>
     </div>
     <small id="drawer-edit-hint">Los cambios de estado se guardarán al presionar Guardar.</small>
   </form>
@@ -243,7 +261,7 @@
     <h3 class="h6 fw-bold mb-2">Reasignar por ausencia (Delegado)</h3>
     <div class="mb-2">
       <label class="form-label small fw-bold mb-1" for="reasignar-responsable">Nuevo funcionario responsable</label>
-      <select name="nuevo_responsable_id" id="reasignar-responsable" class="form-select form-select-sm" required>
+      <select name="nuevo_responsable_id" id="reasignar-responsable" class="form-select form-select-sm" required {% if trimestre_cerrado %}disabled{% endif %}>
         <option value="">-- Seleccionar funcionario --</option>
         {% for f in funcionarios_reasignacion %}
           <option value="{{ f.id }}">{{ f.get_full_name|default:f.username }}</option>
@@ -251,12 +269,16 @@
       </select>
     </div>
     <div class="mb-2">
-      <input type="text" name="motivo_reasignacion" id="reasignar-motivo" class="form-control form-control-sm" placeholder="Motivo (Ej: Ausencia / Licencia médica)">
+      <input type="text" name="motivo_reasignacion" id="reasignar-motivo" class="form-control form-control-sm" placeholder="Motivo (Ej: Ausencia / Licencia médica)" {% if trimestre_cerrado %}disabled{% endif %}>
     </div>
-    <button type="submit" class="btn btn-sm btn-outline-danger w-100 fw-bold" id="btn-reasignar">Reasignar compromiso</button>
+    <button type="submit" class="btn btn-sm btn-outline-danger w-100 fw-bold" id="btn-reasignar" {% if trimestre_cerrado %}disabled{% endif %}>Reasignar compromiso</button>
   </form>
   {% endif %}
 </aside>
+
+{% if puede_registrar_actividades %}
+  {% include "principal/partials/modal_tarea_propia.html" with next_tarea_propia="agenda" %}
+{% endif %}
 
 {% else %}
 
@@ -386,6 +408,7 @@
       <form method="post" action="{% url 'principal:crear_carta' %}">
         {% csrf_token %}
         <div class="modal-body">
+          <fieldset {% if trimestre_cerrado %}disabled{% endif %}>
           <div class="row g-3">
             <div class="col-md-4">
               <label class="form-label small fw-bold">N° Oficina de Partes</label>
@@ -490,10 +513,11 @@
               <textarea name="observacion" class="form-control" rows="2" placeholder="Ej: Para conocimiento de la delegación..."></textarea>
             </div>
           </div>
+          </fieldset>
         </div>
         <div class="modal-footer border-top-0">
           <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancelar</button>
-          <button type="submit" class="btn btn-danger fw-bold" style="background-color: #ad0007;">Guardar Carta</button>
+          <button type="submit" class="btn btn-danger fw-bold" style="background-color: #ad0007;" {% if trimestre_cerrado %}disabled{% endif %}>Guardar Carta</button>
         </div>
       </form>
     </div>
@@ -649,43 +673,60 @@ document.addEventListener("DOMContentLoaded", function () {
     }
     selectState.addEventListener("change", actualizarColorSelect);
 
-    cards.forEach(card => {
-      card.addEventListener("click", function () {
-        document.getElementById("detail-code").textContent = this.dataset.code;
-        document.getElementById("hidden-detail-code").value = this.dataset.code;
-        selectState.value = this.dataset.state;
+    const trimestreCerrado = {% if trimestre_cerrado %}true{% else %}false{% endif %};
+    const actividadesBaseUrl = "{% url 'principal:actividades' %}";
+    const evidenciaLinkWrap = document.getElementById("drawer-evidencia-link-wrap");
+    const evidenciaLink = document.getElementById("drawer-evidencia-link");
+    const autogestionadaBadge = document.getElementById("drawer-autogestionada-badge");
+
+    function abrirTarjeta(card) {
+        document.getElementById("detail-code").textContent = card.dataset.code;
+        document.getElementById("hidden-detail-code").value = card.dataset.code;
+        if (autogestionadaBadge) {
+          autogestionadaBadge.classList.toggle("d-none", card.dataset.autogestionada !== "1");
+        }
+        selectState.value = card.dataset.state;
         actualizarColorSelect();
 
-        const [year, month, day] = this.dataset.date.split("-");
-        const rutTxt = this.dataset.rut ? ` · RUT: ${this.dataset.rut}` : "";
-        document.getElementById("detail-requester").textContent = `${this.dataset.requester}${rutTxt} (Fecha: ${day}/${month}/${year})`;
-        document.getElementById("detail-area").textContent = this.dataset.area;
-        document.getElementById("detail-territory").textContent = this.dataset.sector
-          ? `${this.dataset.territory} / ${this.dataset.sector}`
-          : this.dataset.territory;
-        document.getElementById("detail-responsible").value = this.dataset.responsible;
-        document.getElementById("detail-date").value = this.dataset.duedate || this.dataset.date;
-        document.getElementById("drawer-history-container").innerHTML = this.querySelector(".historial-oculto").innerHTML;
+        const [year, month, day] = card.dataset.date.split("-");
+        const rutTxt = card.dataset.rut ? ` · RUT: ${card.dataset.rut}` : "";
+        document.getElementById("detail-requester").textContent = `${card.dataset.requester}${rutTxt} (Fecha: ${day}/${month}/${year})`;
+        document.getElementById("detail-area").textContent = card.dataset.area;
+        document.getElementById("detail-territory").textContent = card.dataset.sector
+          ? `${card.dataset.territory} / ${card.dataset.sector}`
+          : card.dataset.territory;
+        document.getElementById("detail-responsible").value = card.dataset.responsible;
+        document.getElementById("detail-date").value = card.dataset.duedate || card.dataset.date;
+        document.getElementById("drawer-history-container").innerHTML = card.querySelector(".historial-oculto").innerHTML;
 
-        const editable = this.dataset.editable === "1";
-        const comentar = this.dataset.comentar === "1";
-        const reasignar = this.dataset.reasignar === "1";
-        const bloqueado = this.dataset.bloqueado === "1";
+        const editable = card.dataset.editable === "1" && !trimestreCerrado;
+        const comentar = card.dataset.comentar === "1" && !trimestreCerrado;
+        const reasignar = card.dataset.reasignar === "1" && !trimestreCerrado;
+        const bloqueado = card.dataset.bloqueado === "1";
         selectState.disabled = !editable;
         commentInput.disabled = !(editable || comentar);
         submitBtn.disabled = !(editable || comentar);
         editHint.style.display = (editable || comentar) ? "block" : "none";
 
+        if (evidenciaLinkWrap && evidenciaLink) {
+          if (card.dataset.registrarEvidencia === "1" && !trimestreCerrado && card.dataset.id) {
+            evidenciaLink.href = `${actividadesBaseUrl}?compromiso=${encodeURIComponent(card.dataset.id)}`;
+            evidenciaLinkWrap.classList.remove("d-none");
+          } else {
+            evidenciaLinkWrap.classList.add("d-none");
+          }
+        }
+
         const formReasig = document.getElementById("drawer-reasignar-form");
         if (formReasig) {
           const hiddenReasig = document.getElementById("hidden-reasignar-code");
-          if (hiddenReasig) hiddenReasig.value = this.dataset.code;
+          if (hiddenReasig) hiddenReasig.value = card.dataset.code;
           formReasig.style.display = (!bloqueado && reasignar) ? "block" : "none";
         }
 
         if (deadlineAlert) {
-          const alertaPlazo = this.dataset.alertaPlazo || "";
-          const etiquetaPlazo = this.dataset.etiquetaPlazo || "";
+          const alertaPlazo = card.dataset.alertaPlazo || "";
+          const etiquetaPlazo = card.dataset.etiquetaPlazo || "";
           if (alertaPlazo === "vencido") {
             deadlineAlert.className = "alert alert-danger py-2 small";
             deadlineAlert.textContent = etiquetaPlazo || "Compromiso vencido sin cierre.";
@@ -698,7 +739,10 @@ document.addEventListener("DOMContentLoaded", function () {
           }
         }
 
-        if (bloqueado) {
+        if (trimestreCerrado) {
+          readonlyAlert.textContent = "Trimestre cerrado — modo solo lectura. No se permiten modificaciones ni reasignaciones.";
+          readonlyAlert.classList.remove("d-none");
+        } else if (bloqueado) {
           readonlyAlert.textContent = "Este compromiso está aprobado o completado y no permite modificaciones.";
           readonlyAlert.classList.remove("d-none");
         } else if (!editable && comentar) {
@@ -712,6 +756,15 @@ document.addEventListener("DOMContentLoaded", function () {
         }
 
         drawer.removeAttribute("hidden");
+    }
+
+    cards.forEach(card => {
+      card.addEventListener("click", function () { abrirTarjeta(this); });
+      card.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          abrirTarjeta(this);
+        }
       });
     });
 

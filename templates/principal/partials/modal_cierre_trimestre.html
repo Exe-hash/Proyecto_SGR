@@ -1,0 +1,66 @@
+<div class="modal fade" id="modalConfirmarCierreTrimestre" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content border-0 shadow rounded-4">
+      <div class="modal-header border-bottom">
+        <h5 class="modal-title fw-bold">Confirmar cierre de trimestre</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+      </div>
+      <form method="post" id="form-confirmar-cierre-trimestre" action="">
+        {% csrf_token %}
+        <div class="modal-body">
+          <p class="mb-3">
+            Vas a cerrar el período <strong id="cierre-trim-nombre"></strong>
+            (<span id="cierre-trim-codigo" class="fw-semibold"></span>).
+          </p>
+          <div id="cierre-trim-alerta" class="alert py-2 small mb-3" role="alert"></div>
+          <div class="mb-0">
+            <label class="form-label small fw-bold" for="cierre-trim-observacion">Observación de cierre (opcional)</label>
+            <input type="text" id="cierre-trim-observacion" name="observacion" class="form-control form-control-sm" placeholder="Ej: Cierre trimestral conforme a calendario">
+          </div>
+        </div>
+        <div class="modal-footer border-top-0">
+          <button type="button" class="btn btn-light border" data-bs-dismiss="modal">Cancelar</button>
+          <button type="submit" class="btn btn-danger fw-bold" style="background-color: #ad0007;">Confirmar cierre</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  const modalEl = document.getElementById("modalConfirmarCierreTrimestre");
+  if (!modalEl) return;
+  const formEl = document.getElementById("form-confirmar-cierre-trimestre");
+  const nombreEl = document.getElementById("cierre-trim-nombre");
+  const codigoEl = document.getElementById("cierre-trim-codigo");
+  const alertaEl = document.getElementById("cierre-trim-alerta");
+  const obsEl = document.getElementById("cierre-trim-observacion");
+
+  modalEl.addEventListener("show.bs.modal", function (event) {
+    const btn = event.relatedTarget;
+    if (!btn) return;
+    formEl.action = btn.dataset.actionUrl || "";
+    nombreEl.textContent = btn.dataset.trimNombre || "";
+    codigoEl.textContent = btn.dataset.trimCodigo || "";
+    if (obsEl) obsEl.value = "";
+
+    const total = parseInt(btn.dataset.pendientesTotal || "0", 10);
+    const ev = parseInt(btn.dataset.pendientesEvidencias || "0", 10);
+    const soc = parseInt(btn.dataset.pendientesGestiones || "0", 10);
+
+    if (total > 0) {
+      alertaEl.className = "alert alert-warning py-2 small mb-3";
+      alertaEl.textContent =
+        `Advertencia: permanecen ${total} registro(s) en estado Pendiente en este período ` +
+        `(${ev} evidencia(s) y ${soc} gestión(es) social(es)). ` +
+        `Al cerrar el trimestre, pasará a modo solo lectura y no se podrán verificar ni editar mientras siga cerrado.`;
+    } else {
+      alertaEl.className = "alert alert-info py-2 small mb-3";
+      alertaEl.textContent =
+        "No hay registros en estado Pendiente en este período (0 evidencias y 0 gestiones sociales). " +
+        "Al confirmar, el trimestre pasará a modo solo lectura.";
+    }
+  });
+});
+</script>

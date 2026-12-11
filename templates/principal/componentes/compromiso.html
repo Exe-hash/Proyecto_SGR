@@ -1,4 +1,5 @@
-<button type="button" class="commitment-card{% if c.alerta_plazo_ui == 'vencido' %} commitment-card--vencido{% elif c.alerta_plazo_ui == 'proximo' %} commitment-card--proximo{% endif %}" data-commitment
+<div role="button" tabindex="0" class="commitment-card{% if c.alerta_plazo_ui == 'vencido' %} commitment-card--vencido{% elif c.alerta_plazo_ui == 'proximo' %} commitment-card--proximo{% endif %}" data-commitment
+  data-id="{{ c.id }}"
   data-code="{{ c.codigo }}"
   data-title="{{ c.titulo }}"
   data-territory="{{ c.territorio.nombre }}"
@@ -16,8 +17,10 @@
   data-reasignar="{% if c.puede_reasignar_ui %}1{% else %}0{% endif %}"
   data-bloqueado="{% if c.esta_bloqueado_ui %}1{% else %}0{% endif %}"
   data-dueno="{% if c.es_dueno_ui %}1{% else %}0{% endif %}"
+  data-registrar-evidencia="{% if c.puede_registrar_evidencia_ui and not trimestre_cerrado %}1{% else %}0{% endif %}"
   data-alerta-plazo="{{ c.alerta_plazo_ui }}"
-  data-etiqueta-plazo="{{ c.etiqueta_plazo_ui }}">
+  data-etiqueta-plazo="{{ c.etiqueta_plazo_ui }}"
+  data-autogestionada="{% if c.es_autogestionada %}1{% else %}0{% endif %}">
 
   <span class="commitment-top">
     <span class="territory">{{ c.territorio.nombre }}{% if c.sector %} · {{ c.sector.nombre }}{% endif %}</span>
@@ -31,8 +34,11 @@
   <small>Resp: {{ c.responsable.get_full_name|default:c.responsable.username }}</small>
   <small class="d-block text-muted">Solicitante: {{ c.solicitante }}{% if c.vecino %} ({{ c.vecino.rut }}){% endif %}</small>
 
-  {% if c.alerta_plazo_ui or c.esta_bloqueado_ui or not c.puede_editar_ui %}
+  {% if c.es_autogestionada or c.alerta_plazo_ui or c.esta_bloqueado_ui or not c.puede_editar_ui %}
   <div class="commitment-badges">
+    {% if c.es_autogestionada %}
+      <span class="badge bg-light text-secondary border">Autogestionada · Sin puntaje</span>
+    {% endif %}
     {% if c.alerta_plazo_ui == 'vencido' %}
       <span class="badge bg-danger">{{ c.etiqueta_plazo_ui }}</span>
     {% elif c.alerta_plazo_ui == 'proximo' %}
@@ -43,6 +49,20 @@
       <span class="badge bg-success">Bloqueado (Aprobado / Completado)</span>
     {% elif not c.puede_editar_ui %}
       <span class="badge bg-secondary">Solo consulta</span>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if c.puede_registrar_evidencia_ui %}
+  <div class="mt-1 pt-1 border-top" onclick="event.stopPropagation();">
+    {% if trimestre_cerrado %}
+      <button type="button" class="btn btn-sm btn-outline-secondary w-100 py-1" style="font-size: 11px;" disabled>
+        Registrar evidencia
+      </button>
+    {% else %}
+      <a href="{% url 'principal:actividades' %}?compromiso={{ c.id }}" class="btn btn-sm btn-outline-danger w-100 py-1 fw-semibold" style="font-size: 11px;">
+        Registrar evidencia
+      </a>
     {% endif %}
   </div>
   {% endif %}
@@ -58,4 +78,4 @@
       <p class="history-entry">Sin observaciones ni cambios de estado registrados.</p>
     {% endfor %}
   </div>
-</button>
+</div>

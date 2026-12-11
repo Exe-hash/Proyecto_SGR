@@ -10,6 +10,7 @@ urlpatterns = [
     path("", views.landing, name="landing"),
     path("ingresar/", views.inicio, name="inicio"),
     path("panel/", views.panel, name="panel"),
+    path("panel/tarea-propia/", views.crear_tarea_propia, name="crear_tarea_propia"),
     path("actividades/", views.actividades, name="actividades"),
     path("agenda/", views.agenda, name="agenda"),
     path("agenda/cartas/crear/", views.crear_carta, name="crear_carta"),

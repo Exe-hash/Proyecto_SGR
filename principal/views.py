@@ -1,5 +1,6 @@
 import csv
 from functools import wraps
+from urllib.parse import urlencode
 import uuid
 
 from django.contrib import messages
@@ -12,6 +13,7 @@ from django.db.models import Q, Sum
 from django.shortcuts import redirect, render
 from django.urls import reverse_lazy
 from django.utils import timezone
+from django.utils.html import format_html
 
 from .forms import UsuarioCRUDForm
 from .models import (
@@ -42,10 +44,12 @@ from django.core.paginator import Paginator
 from .auditoria import registrar_auditoria
 from .models import AsignacionMeta, Hito, RegistroAuditoria, SubtipoAtencion, TipoAtencion
 from .reglas import (
+    AREA_TAREA_AUTOGESTIONADA,
     ESTADOS_APROBADOS,
     LIMITE_DIARIO_ACTIVIDADES,
     contar_actividades_del_dia,
     es_registro_aprobado,
+    es_tarea_autogestionada,
     inicio_semana_actual,
     motivos_sin_puntaje_evidencia,
     motivos_sin_puntaje_gestion,
@@ -101,33 +105,114 @@ def requiere_roles(*roles):
     return decorador
 
 
+def _contar_pendientes_trimestre(trimestre: Trimestre) -> tuple[int, int]:
+    """Cuenta (evidencias_pendientes, gestiones_sociales_pendientes) en estado Pendiente en un trimestre."""
+    ev_pend = (
+        Evidencia.objects.filter(estado="Pendiente")
+        .filter(
+            Q(trimestre=trimestre)
+            | Q(
+                trimestre__isnull=True,
+                fecha_registro__range=(trimestre.fecha_inicio, trimestre.fecha_termino),
+            )
+        )
+        .count()
+    )
+    gest_pend = (
+        GestionSocial.objects.filter(validacion="Pendiente")
+        .filter(
+            Q(fecha_ejecucion__range=(trimestre.fecha_inicio, trimestre.fecha_termino))
+            | Q(
+                fecha_ejecucion__isnull=True,
+                fecha_registro__date__range=(trimestre.fecha_inicio, trimestre.fecha_termino),
+            )
+        )
+        .count()
+    )
+    return ev_pend, gest_pend
+
+
 def contexto_usuario(request, **contexto):
     """
-    Agrega al template los permisos visuales y los datos reales
-    del perfil del usuario que inició sesión.
+    Agrega al template los permisos visuales, contadores discretos de la barra lateral,
+    estado del trimestre seleccionado y datos reales del perfil del usuario que inició sesión.
     """
     perfil = getattr(request.user, "perfil", None)
+    puede_ver_panel = usuario_tiene_rol(
+        request.user, "Funcionario", "Delegado", "Coordinador", "Administrador"
+    )
+    puede_registrar_actividades = usuario_tiene_rol(request.user, "Funcionario")
+    puede_ver_agenda = usuario_tiene_rol(
+        request.user, "Funcionario", "Delegado", "Coordinador", "Administrador"
+    )
+    puede_ver_equipo = usuario_tiene_rol(request.user, "Delegado")
+    puede_ver_coordinacion = usuario_tiene_rol(request.user, "Coordinador")
+    puede_verificar_evidencias = usuario_tiene_rol(request.user, "Delegado")
+    puede_administrar = usuario_tiene_rol(request.user, "Administrador")
+
+    badge_verificacion_pendientes = 0
+    badge_agenda_vencidos = 0
+    if request.user.is_authenticated:
+        if puede_verificar_evidencias:
+            ev_pend_qs = Evidencia.objects.filter(
+                estado__in=["Pendiente", "En revisión", "Solicitud de más antecedentes"]
+            )
+            gest_pend_qs = GestionSocial.objects.filter(
+                validacion__in=["Pendiente", "Solicitud de más antecedentes"]
+            )
+            if request.user.is_superuser:
+                badge_verificacion_pendientes = ev_pend_qs.count() + gest_pend_qs.count()
+            elif perfil and perfil.delegacion_id:
+                ev_pend_qs = ev_pend_qs.filter(funcionario__perfil__delegacion_id=perfil.delegacion_id)
+                gest_pend_qs = gest_pend_qs.filter(
+                    Q(caso__delegacion_id=perfil.delegacion_id)
+                    | Q(caso__funcionario__perfil__delegacion_id=perfil.delegacion_id)
+                )
+                badge_verificacion_pendientes = ev_pend_qs.count() + gest_pend_qs.count()
+
+        if puede_ver_agenda:
+            hoy = timezone.localdate()
+            comp_venc_qs = Compromiso.objects.exclude(
+                estado__in=["Completado", "Rechazado"]
+            ).filter(Q(estado="Vencido") | Q(fecha_limite__lt=hoy))
+            if request.user.is_superuser or puede_administrar or puede_ver_coordinacion:
+                badge_agenda_vencidos = comp_venc_qs.count()
+            elif puede_ver_equipo:
+                if perfil and perfil.delegacion_id:
+                    badge_agenda_vencidos = comp_venc_qs.filter(
+                        territorio_id=perfil.delegacion_id
+                    ).count()
+            else:
+                badge_agenda_vencidos = comp_venc_qs.filter(responsable=request.user).count()
+
+    ctx_periodo = contexto_periodo_actual(request)
+    periodo_activo = ctx_periodo["periodo_activo"]
+    trimestre_seleccionado = resolver_trimestre_periodo(
+        periodo_activo["fecha_inicio"],
+        periodo_activo["fecha_fin"],
+    )
+    trimestre_cerrado = bool(trimestre_seleccionado and trimestre_seleccionado.cerrado)
 
     contexto.update(
         {
-            "puede_ver_panel": usuario_tiene_rol(
-                request.user, "Funcionario", "Delegado", "Coordinador", "Administrador"
-            ),
-            "puede_registrar_actividades": usuario_tiene_rol(request.user, "Funcionario"),
-            "puede_ver_agenda": usuario_tiene_rol(
-                request.user, "Funcionario", "Delegado", "Coordinador", "Administrador"
-            ),
+            "puede_ver_panel": puede_ver_panel,
+            "puede_registrar_actividades": puede_registrar_actividades,
+            "puede_ver_agenda": puede_ver_agenda,
             "es_area_social": True if perfil and perfil.cargo and "social" in perfil.cargo.nombre.lower() else False,
-            "puede_ver_equipo": usuario_tiene_rol(request.user, "Delegado"),
-            "puede_ver_coordinacion": usuario_tiene_rol(request.user, "Coordinador"),
-            "puede_verificar_evidencias": usuario_tiene_rol(request.user, "Delegado"),
-            "puede_administrar": usuario_tiene_rol(request.user, "Administrador"),
+            "puede_ver_equipo": puede_ver_equipo,
+            "puede_ver_coordinacion": puede_ver_coordinacion,
+            "puede_verificar_evidencias": puede_verificar_evidencias,
+            "puede_administrar": puede_administrar,
             "nombre_usuario": (request.user.get_full_name().strip() or request.user.get_username()),
             "cargo_usuario": perfil.cargo.nombre if (perfil and perfil.cargo) else "Sin cargo asignado",
             "delegacion_usuario": perfil.delegacion.nombre if (perfil and perfil.delegacion) else "Sin delegación asignada",
+            "badge_verificacion_pendientes": badge_verificacion_pendientes,
+            "badge_agenda_vencidos": badge_agenda_vencidos,
+            "trimestre_seleccionado": trimestre_seleccionado,
+            "trimestre_cerrado": trimestre_cerrado,
         }
     )
-    contexto.update(contexto_periodo_actual(request))
+    contexto.update(ctx_periodo)
 
     return contexto
 
@@ -364,6 +449,9 @@ def actividades(request):
             asignacion_meta=asig_obj,
         )
 
+        compromiso_existente_id = (request.POST.get("compromiso_existente_id") or "").strip()
+        compromiso_seguimiento_extra = None
+
         if request.POST.get("crear_compromiso") == "on":
             id_delegacion = request.POST.get("territorio")
             delegacion = (
@@ -385,6 +473,9 @@ def actividades(request):
                 fecha_lim = fecha_reg
 
             codigo_com = f"COM-{uuid.uuid4().hex[:5].upper()}"
+            area_comp = (request.POST.get("area") or "Gestión territorial").strip()
+            if area_comp == AREA_TAREA_AUTOGESTIONADA:
+                area_comp = "Gestión territorial"
             nuevo_compromiso = Compromiso.objects.create(
                 codigo=codigo_com,
                 titulo=actividad_txt[:250],
@@ -395,15 +486,36 @@ def actividades(request):
                 responsable=responsable,
                 creado_por=request.user,
                 trimestre=trimestre_obj,
-                area=(request.POST.get("area") or "Gestión territorial").strip(),
+                area=area_comp,
                 solicitante=contacto or "Sin especificar",
                 fecha=fecha_reg,
                 plazo=fecha_lim.strftime("%Y-%m-%d"),
                 fecha_limite=fecha_lim,
             )
             nueva_evidencia.compromiso_vinculado = nuevo_compromiso
+        elif compromiso_existente_id.isdigit():
+            comp_existente = (
+                Compromiso.objects.filter(
+                    pk=int(compromiso_existente_id),
+                    responsable=request.user,
+                )
+                .exclude(estado__in=["Completado", "Rechazado"])
+                .first()
+            )
+            if comp_existente and not _compromiso_esta_bloqueado(comp_existente):
+                if not Evidencia.objects.filter(compromiso_vinculado=comp_existente).exists():
+                    nueva_evidencia.compromiso_vinculado = comp_existente
+                else:
+                    compromiso_seguimiento_extra = comp_existente
 
         nueva_evidencia.save()
+
+        if compromiso_seguimiento_extra is not None:
+            Observacion.objects.create(
+                compromiso=compromiso_seguimiento_extra,
+                autor=request.user,
+                texto=f"Evidencia {codigo_evi} registrada en seguimiento de este compromiso.",
+            )
 
         motivos = motivos_sin_puntaje_evidencia(nueva_evidencia)
         if motivos:
@@ -436,6 +548,48 @@ def actividades(request):
         .distinct()
     )
 
+    compromisos_abiertos_qs = (
+        Compromiso.objects.filter(responsable=request.user)
+        .exclude(estado__in=["Completado", "Rechazado"])
+        .select_related("territorio", "sector", "vecino")
+        .order_by("fecha_limite", "-fecha")
+    )
+    compromisos_abiertos_usuario = [
+        c for c in compromisos_abiertos_qs if not _compromiso_esta_bloqueado(c)
+    ]
+
+    compromiso_preseleccionado = None
+    junta_preseleccionada_id = None
+    prellenado_actividad = {}
+    compromiso_param = (request.GET.get("compromiso") or "").strip()
+    if compromiso_param.isdigit():
+        comp_id_int = int(compromiso_param)
+        comp_sel = next((c for c in compromisos_abiertos_usuario if c.id == comp_id_int), None)
+        if comp_sel is not None:
+            compromiso_preseleccionado = comp_sel
+            if comp_sel.vecino_id:
+                dir_vigente = (
+                    Dirigencia.objects.filter(
+                        vecino_id=comp_sel.vecino_id,
+                        vigente=True,
+                        junta_vecinos__activa=True,
+                    )
+                    .order_by("-fecha_inicio")
+                    .first()
+                )
+                if dir_vigente:
+                    junta_preseleccionada_id = dir_vigente.junta_vecinos_id
+            prellenado_actividad = {
+                "actividad": comp_sel.titulo,
+                "rut_vecino": comp_sel.vecino.rut if comp_sel.vecino else "",
+                "contacto": (comp_sel.vecino.nombre_completo if comp_sel.vecino else "") or (comp_sel.solicitante or ""),
+                "telefono": comp_sel.vecino.telefono if comp_sel.vecino else "",
+                "junta_vecinos_id": junta_preseleccionada_id,
+                "delegacion_id": comp_sel.territorio_id,
+                "sector_id": comp_sel.sector_id,
+                "area": comp_sel.area or "",
+            }
+
     return renderizar(
         request,
         "principal/actividades.html",
@@ -453,6 +607,10 @@ def actividades(request):
             "fecha_minima_semana": lunes_semana,
             "delegacion_actual_id": perfil.delegacion_id if perfil else None,
             "organizaciones_activas": JuntaVecinos.objects.filter(activa=True).select_related("territorio").order_by("nombre"),
+            "compromisos_abiertos_usuario": compromisos_abiertos_usuario,
+            "compromiso_preseleccionado": compromiso_preseleccionado,
+            "junta_preseleccionada_id": junta_preseleccionada_id,
+            "prellenado_actividad": prellenado_actividad,
         },
     )
 
@@ -797,6 +955,9 @@ def agenda(request):
 
 
     hoy = timezone.localdate()
+    trimestre_sel_agenda = resolver_trimestre_periodo(inicio_periodo, fin_periodo)
+    trimestre_cerrado_agenda = bool(trimestre_sel_agenda and trimestre_sel_agenda.cerrado)
+    es_funcionario_agenda = usuario_tiene_rol(request.user, "Funcionario")
     total_vencidos = 0
     total_proximos_vencer = 0
     compromisos_reales = []
@@ -805,9 +966,15 @@ def agenda(request):
         es_dueno = c.responsable_id == request.user.id or c.creado_por_id == request.user.id
         c.esta_bloqueado_ui = bloqueado
         c.es_dueno_ui = es_dueno
-        c.puede_editar_ui = (not bloqueado) and (es_dueno or puede_resolver_tubo)
-        c.puede_comentar_ui = (not bloqueado) and (es_dueno or puede_resolver_tubo or es_coordinador)
-        c.puede_reasignar_ui = (not bloqueado) and puede_resolver_tubo
+        c.puede_editar_ui = (not bloqueado) and (not trimestre_cerrado_agenda) and (es_dueno or puede_resolver_tubo)
+        c.puede_comentar_ui = (not bloqueado) and (not trimestre_cerrado_agenda) and (es_dueno or puede_resolver_tubo or es_coordinador)
+        c.puede_reasignar_ui = (not bloqueado) and (not trimestre_cerrado_agenda) and puede_resolver_tubo
+        c.puede_registrar_evidencia_ui = (
+            es_funcionario_agenda
+            and (not bloqueado)
+            and c.responsable_id == request.user.id
+            and c.estado not in ("Completado", "Rechazado")
+        )
 
         alerta_plazo = ""
         etiqueta_plazo = ""
@@ -859,7 +1026,7 @@ def agenda(request):
     for carta in cartas_lista:
         es_dueno_carta = carta.responsable_id == request.user.id or carta.creado_por_id == request.user.id
         carta.es_dueno_ui = es_dueno_carta
-        carta.puede_editar_ui = (not carta.esta_bloqueada) and (es_dueno_carta or puede_resolver_tubo)
+        carta.puede_editar_ui = (not carta.esta_bloqueada) and (not trimestre_cerrado_agenda) and (es_dueno_carta or puede_resolver_tubo)
 
     funcionarios_qs = User.objects.filter(is_active=True).select_related("perfil__delegacion").order_by("first_name", "username")
     if delegacion_usuario:
@@ -878,6 +1045,16 @@ def agenda(request):
     if delegacion_usuario:
         funcionarios_reasignacion_qs = funcionarios_reasignacion_qs.filter(perfil__delegacion=delegacion_usuario)
 
+    tiene_filtros_activos = bool(
+        filtro_func
+        or filtro_estado
+        or filtro_area
+        or filtro_sector
+        or (es_vista_global and filtro_deleg)
+        or (fecha_desde_str and fecha_desde != inicio_periodo)
+        or (fecha_hasta_str and fecha_hasta != fin_periodo)
+    )
+
     return renderizar(
         request,
         "principal/agenda.html",
@@ -894,6 +1071,7 @@ def agenda(request):
             "funcionarios_filtro": funcionarios_qs,
             "funcionarios_reasignacion": funcionarios_reasignacion_qs,
             "territorios_filtro": territorios_qs,
+            "territorios_tarea_propia": territorios_qs,
             "delegaciones_filtro": Delegacion.objects.filter(activa=True),
             "es_superusuario": es_vista_global,
             "es_vista_global": es_vista_global,
@@ -906,6 +1084,7 @@ def agenda(request):
             "filtro_area": filtro_area,
             "filtro_sector": filtro_sector,
             "filtro_deleg": filtro_deleg,
+            "tiene_filtros_activos": tiene_filtros_activos,
             "puede_resolver_tubo": puede_resolver_tubo,
             "puede_reasignar_tubo": puede_resolver_tubo,
             "organizaciones_activas": JuntaVecinos.objects.filter(activa=True).select_related("territorio").order_by("nombre"),
@@ -1104,7 +1283,7 @@ def evidencias(request):
             funcionario=usuario_objetivo,
             fecha_registro__range=(inicio_periodo, fin_periodo),
         )
-        .select_related("revisor", "subtipo_atencion__tipo_atencion", "vecino")
+        .select_related("revisor", "subtipo_atencion__tipo_atencion", "vecino", "compromiso_vinculado")
         .order_by("-fecha_registro", "-id")
     )
 
@@ -1222,6 +1401,8 @@ def equipo(request):
         ajustes_recientes_qs = ajustes_recientes_qs.none()
         ausencias_recientes_qs = ausencias_recientes_qs.none()
 
+    tiene_filtros_activos = bool((es_vista_global and filtro_deleg) or filtro_func or filtro_estado)
+
     return renderizar(
         request,
         "principal/equipo.html",
@@ -1235,6 +1416,7 @@ def equipo(request):
             "filtro_deleg": str(delegacion_obj.id) if delegacion_obj else "",
             "filtro_func": filtro_func,
             "filtro_estado": filtro_estado,
+            "tiene_filtros_activos": tiene_filtros_activos,
             "estados_semaforo": ESTADOS_SEMAFORO_VALIDOS,
             "funcionarios_delegacion": funcionarios_qs,
             "trimestre_activo": trimestre_activo,
@@ -1379,14 +1561,14 @@ def verificacion(request):
         Evidencia.objects.filter(
             estado__in=["Pendiente", "En revisión", "Solicitud de más antecedentes"]
         )
-        .select_related("funcionario__perfil", "subtipo_atencion__tipo_atencion", "vecino")
+        .select_related("funcionario__perfil", "subtipo_atencion__tipo_atencion", "vecino", "compromiso_vinculado")
         .order_by("-fecha_registro", "-id")
     )
     gestiones_qs = (
         GestionSocial.objects.filter(
             validacion__in=["Pendiente", "Solicitud de más antecedentes"]
         )
-        .select_related("caso__funcionario__perfil", "subtipo_atencion__tipo_atencion")
+        .select_related("caso__funcionario__perfil", "subtipo_atencion__tipo_atencion", "compromiso_derivado")
         .order_by("-fecha_registro")
     )
 
@@ -1555,6 +1737,15 @@ def administracion(request):
     trimestres = list(Trimestre.objects.all().order_by("-fecha_inicio"))
     for t in trimestres:
         t.dias_habiles_calculados = contar_dias_habiles(t.fecha_inicio, t.fecha_termino)
+        if not t.cerrado:
+            ev_p, soc_p = _contar_pendientes_trimestre(t)
+            t.evidencias_pendientes = ev_p
+            t.gestiones_pendientes = soc_p
+            t.total_pendientes_cierre = ev_p + soc_p
+        else:
+            t.evidencias_pendientes = 0
+            t.gestiones_pendientes = 0
+            t.total_pendientes_cierre = 0
     metas_reales = Meta.objects.all().order_by("-id")
 
     tarjetas_catalogos = [
@@ -1691,6 +1882,48 @@ def panel(request):
     usuario_objetivo, ctx_buscador = _resolver_usuario_objetivo(request)
     resumen = calcular_resumen_funcionario(usuario_objetivo, inicio_periodo, fin_periodo)
 
+    trimestre_panel = resumen.get("trimestre_obj")
+    if trimestre_panel:
+        tiene_asignaciones_activas = AsignacionMeta.objects.filter(
+            funcionario=usuario_objetivo,
+            trimestre=trimestre_panel,
+            catalogo_meta__activa=True,
+        ).exists()
+    else:
+        tiene_asignaciones_activas = AsignacionMeta.objects.filter(
+            funcionario=usuario_objetivo,
+            catalogo_meta__activa=True,
+        ).exists()
+    sin_metas_individuales = not tiene_asignaciones_activas
+
+    if usuario_tiene_rol(request.user, "Administrador"):
+        modulo_principal_url = reverse("principal:administracion")
+        modulo_principal_label = "Ir a Administración"
+    elif usuario_tiene_rol(request.user, "Coordinador"):
+        modulo_principal_url = reverse("principal:coordinacion")
+        modulo_principal_label = "Ir a Coordinación"
+    elif usuario_tiene_rol(request.user, "Delegado"):
+        modulo_principal_url = reverse("principal:equipo")
+        modulo_principal_label = "Ir a Resumen de Equipo"
+    else:
+        perfil_usr = getattr(request.user, "perfil", None)
+        if perfil_usr and perfil_usr.cargo and "social" in perfil_usr.cargo.nombre.lower():
+            modulo_principal_url = reverse("principal:area_social")
+            modulo_principal_label = "Ir a Área Social"
+        else:
+            modulo_principal_url = reverse("principal:actividades")
+            modulo_principal_label = "Ir a Registrar Actividades"
+
+    puede_crear_tarea_propia = usuario_tiene_rol(request.user, "Funcionario") and (
+        not ctx_buscador["viendo_otro_usuario"]
+    )
+    perfil_panel = getattr(request.user, "perfil", None)
+    territorios_tarea_propia = Territorio.objects.filter(activo=True).order_by("nombre")
+    if perfil_panel and perfil_panel.delegacion_id:
+        territorios_tarea_propia = territorios_tarea_propia.filter(
+            delegacion_id=perfil_panel.delegacion_id
+        )
+
     return renderizar(
         request,
         "principal/panel.html",
@@ -1698,8 +1931,139 @@ def panel(request):
             "pagina": "panel",
             **resumen,
             **ctx_buscador,
+            "sin_metas_individuales": sin_metas_individuales,
+            "modulo_principal_url": modulo_principal_url,
+            "modulo_principal_label": modulo_principal_label,
+            "puede_crear_tarea_propia": puede_crear_tarea_propia,
+            "territorios_tarea_propia": territorios_tarea_propia,
         },
     )
+
+
+@requiere_roles("Funcionario")
+@transaction.atomic
+def crear_tarea_propia(request):
+    """Permite al Funcionario crear una tarea autogestionada únicamente para sí mismo (sin puntaje)."""
+    if request.method != "POST":
+        return redirect("principal:panel")
+
+    next_target = (request.POST.get("next") or "").strip()
+    destino_redirect = "principal:agenda" if next_target == "agenda" else "principal:panel"
+
+    for campo_usuario in ("funcionario_id", "responsable_id"):
+        uid_raw = (request.POST.get(campo_usuario) or "").strip()
+        if uid_raw:
+            if not uid_raw.isdigit() or int(uid_raw) != request.user.id:
+                raise PermissionDenied(
+                    "Solo puedes crear tareas autogestionadas para ti mismo."
+                )
+
+    hoy = timezone.localdate()
+    inicio_p, fin_p = _rango_periodo_activo(request)
+    trimestre_activo = resolver_trimestre_periodo(inicio_p, fin_p)
+    try:
+        validar_trimestre_abierto(
+            trimestre=trimestre_activo,
+            fecha_objetivo=hoy,
+            contexto="la creación de tareas autogestionadas",
+        )
+    except ValidationError as exc:
+        messages.error(request, " ".join(exc.messages))
+        return redirect(destino_redirect)
+
+    titulo = (request.POST.get("titulo") or "").strip()
+    descripcion = (request.POST.get("descripcion") or "").strip()
+    prioridad = (request.POST.get("prioridad") or "Media").strip()
+    fecha_limite_str = (request.POST.get("fecha_limite") or "").strip()
+    territorio_id = (request.POST.get("territorio_id") or "").strip()
+
+    if prioridad not in {"Baja", "Media", "Alta", "Urgente"}:
+        prioridad = "Media"
+
+    if not titulo:
+        messages.error(request, "Debes ingresar el título de tu tarea propia.")
+        return redirect(destino_redirect)
+
+    if not fecha_limite_str:
+        messages.error(request, "Debes indicar la fecha límite de tu tarea propia.")
+        return redirect(destino_redirect)
+
+    try:
+        fecha_limite = date.fromisoformat(fecha_limite_str)
+    except ValueError:
+        messages.error(request, "La fecha límite no tiene un formato válido.")
+        return redirect(destino_redirect)
+
+    try:
+        validar_trimestre_abierto(
+            fecha_objetivo=fecha_limite,
+            contexto="la creación de tareas autogestionadas",
+        )
+    except ValidationError as exc:
+        messages.error(request, " ".join(exc.messages))
+        return redirect(destino_redirect)
+
+    perfil_actual = getattr(request.user, "perfil", None)
+    delegacion = (
+        (perfil_actual.delegacion if perfil_actual and perfil_actual.delegacion else None)
+        or Delegacion.objects.first()
+    )
+    if delegacion is None:
+        delegacion = Delegacion.objects.create(nombre="Casa Central")
+
+    sector = None
+    if territorio_id.isdigit():
+        sector_qs = Territorio.objects.filter(pk=int(territorio_id), activo=True)
+        if perfil_actual and perfil_actual.delegacion_id:
+            sector_qs = sector_qs.filter(delegacion_id=perfil_actual.delegacion_id)
+        sector = sector_qs.first()
+
+    dias = (fecha_limite - hoy).days
+    if dias > 0:
+        plazo_txt = f"{dias} días"
+    elif dias == 0:
+        plazo_txt = "Hoy"
+    else:
+        plazo_txt = f"Vencido ({abs(dias)} días)"
+
+    codigo = f"AUTO-{hoy.strftime('%Y%m')}-{uuid.uuid4().hex[:5].upper()}"
+    solicitante = (request.user.get_full_name().strip() or request.user.get_username())[:150]
+    trimestre_obj = trimestre_activo or obtener_trimestre_para_fecha(hoy)
+
+    compromiso = Compromiso.objects.create(
+        codigo=codigo,
+        titulo=titulo[:255],
+        descripcion=descripcion,
+        territorio=delegacion,
+        sector=sector,
+        responsable=request.user,
+        creado_por=request.user,
+        trimestre=trimestre_obj,
+        estado="Pendiente",
+        prioridad=prioridad,
+        area=AREA_TAREA_AUTOGESTIONADA,
+        solicitante=solicitante,
+        fecha=hoy,
+        plazo=plazo_txt,
+        fecha_limite=fecha_limite,
+    )
+    registrar_auditoria(
+        usuario=request.user,
+        accion="CREACION",
+        entidad="Compromiso",
+        objeto_id=compromiso.codigo,
+        valor_nuevo={
+            "area": AREA_TAREA_AUTOGESTIONADA,
+            "responsable": request.user.username,
+            "sin_puntaje": True,
+        },
+        observacion="Tarea autogestionada creada por el funcionario (sin puntaje).",
+    )
+    messages.success(
+        request,
+        f"Tarea autogestionada {codigo} creada para tu seguimiento (sin puntaje).",
+    )
+    return redirect(destino_redirect)
 
 
 def _derivar_caso_a_agenda(request, caso, fecha_prog):
@@ -1742,6 +2106,9 @@ def _derivar_caso_a_agenda(request, caso, fecha_prog):
 def area_social(request):
     """Renderiza la lista de casos sociales con su historial independiente de gestiones."""
     hoy = timezone.localdate()
+    inicio_periodo_soc, fin_periodo_soc = _rango_periodo_activo(request)
+    trimestre_sel_soc = resolver_trimestre_periodo(inicio_periodo_soc, fin_periodo_soc)
+    trimestre_cerrado_soc = bool(trimestre_sel_soc and trimestre_sel_soc.cerrado)
     es_delegado = usuario_tiene_rol(request.user, "Delegado")
     es_admin = request.user.is_superuser
     perfil_actual = getattr(request.user, "perfil", None)
@@ -1804,7 +2171,7 @@ def area_social(request):
                     "fecha_registro": g.fecha_registro,
                     "esta_aprobada": esta_aprobada,
                     # Regla estricta: un registro aprobado NO permite modificaciones ni siquiera por Delegado
-                    "puede_editar": (not esta_aprobada) and (es_dueno or es_delegado),
+                    "puede_editar": (not esta_aprobada) and (not trimestre_cerrado_soc) and (es_dueno or es_delegado),
                     "motivos_sin_puntaje": motivos_sin_puntaje_gestion(g),
                 }
             )
@@ -1820,10 +2187,10 @@ def area_social(request):
                 "tipo_atencion": tipo_atencion,
                 "gestiones_realizadas": len(gestiones),
                 "gestiones_maximas": 3,
-                "puede_agregar_gestion": len(gestiones) < 3 and (es_dueno or es_delegado),
+                "puede_agregar_gestion": (not trimestre_cerrado_soc) and len(gestiones) < 3 and (es_dueno or es_delegado),
                 "siguiente_numero": len(gestiones) + 1,
                 "gestiones": gestiones_detalle,
-                "es_dueno_o_delegado": es_dueno or es_delegado,
+                "es_dueno_o_delegado": (not trimestre_cerrado_soc) and (es_dueno or es_delegado),
             }
         )
 
@@ -2410,6 +2777,7 @@ def asignar_tareas(request):
                 "fecha_limite": c.fecha_limite or c.fecha,
                 "esta_vencida": esta_vencida,
                 "estado": estado_ui,
+                "es_autogestionada": c.es_autogestionada,
             }
         )
 
@@ -2623,10 +2991,37 @@ def registrar_ausencia(request):
         observacion=observacion,
         registrado_por=request.user,
     )
+    nombre_func = funcionario.get_full_name().strip() or funcionario.username
     messages.success(
         request,
-        f"Ausencia ({dias} día/s) registrada para {funcionario.get_full_name() or funcionario.username}. Metas del semáforo ajustadas.",
+        f"Ausencia ({dias} día/s) registrada para {nombre_func}. Metas del semáforo ajustadas.",
     )
+
+    compromisos_en_rango = (
+        Compromiso.objects.filter(responsable=funcionario)
+        .exclude(estado__in=["Completado", "Rechazado"])
+        .filter(Q(fecha__lte=f_fin) | Q(fecha_limite__lte=f_fin))
+        .count()
+    )
+    if compromisos_en_rango > 0:
+        perfil_fun = getattr(funcionario, "perfil", None)
+        params_agenda = {}
+        if perfil_fun and perfil_fun.delegacion_id:
+            params_agenda["delegacion_id"] = perfil_fun.delegacion_id
+        params_agenda["funcionario_id"] = funcionario.id
+        url_agenda = f"{reverse('principal:agenda')}?{urlencode(params_agenda)}"
+        etiqueta_comp = "compromiso abierto" if compromisos_en_rango == 1 else "compromisos abiertos"
+        messages.warning(
+            request,
+            format_html(
+                "Atención: {} tiene {} {} cuya fecha coincide o permanece pendiente durante esta ausencia. "
+                '<a href="{}" class="alert-link">Ir a Agenda Colectiva para reasignarlos</a>.',
+                nombre_func,
+                compromisos_en_rango,
+                etiqueta_comp,
+                url_agenda,
+            ),
+        )
     return redirect("principal:equipo")
 
 
@@ -2716,6 +3111,15 @@ def coordinacion(request):
     trimestres = list(trimestres_qs)
     for t in trimestres:
         t.dias_habiles_calculados = contar_dias_habiles(t.fecha_inicio, t.fecha_termino)
+        if not t.cerrado:
+            ev_p, soc_p = _contar_pendientes_trimestre(t)
+            t.evidencias_pendientes = ev_p
+            t.gestiones_pendientes = soc_p
+            t.total_pendientes_cierre = ev_p + soc_p
+        else:
+            t.evidencias_pendientes = 0
+            t.gestiones_pendientes = 0
+            t.total_pendientes_cierre = 0
     trimestres_abiertos = [t for t in trimestres if not t.cerrado]
 
     filtro_estado = _normalizar_estado_semaforo(request.GET.get("estado"))
@@ -3076,6 +3480,15 @@ def auditoria_lista(request):
         registros_auditoria__isnull=False
     ).distinct().order_by("first_name", "last_name", "username")
 
+    tiene_filtros_activos = bool(
+        filtro_entidad
+        or filtro_accion
+        or filtro_usuario
+        or fecha_desde_str
+        or fecha_hasta_str
+        or busqueda
+    )
+
     return renderizar(
         request,
         "principal/auditoria.html",
@@ -3092,5 +3505,6 @@ def auditoria_lista(request):
             "fecha_desde": fecha_desde_str,
             "fecha_hasta": fecha_hasta_str,
             "busqueda": busqueda,
+            "tiene_filtros_activos": tiene_filtros_activos,
         },
     )

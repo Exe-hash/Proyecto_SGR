@@ -1955,3 +1955,486 @@ class Bloque3BrechasMVPYAjustesTests(BaseSGRTestCase):
         tipos_en_bd = set(TipoOrganizacion.objects.values_list("nombre", flat=True))
         self.assertTrue(tipos_esperados.issubset(tipos_en_bd))
         self.assertTrue(JuntaVecinos.objects.filter(territorio__isnull=True).exists())
+
+
+class MejorasUXYAutomatizacionTests(BaseSGRTestCase):
+    """Pruebas para las mejoras de usabilidad (UX) y automatización visual."""
+
+    def test_prellenado_actividades_desde_compromiso_y_organizacion_asociada(self):
+        tipo_jjvv = TipoOrganizacion.objects.create(nombre="Junta de Vecinos UX", activo=True)
+        org = JuntaVecinos.objects.create(
+            nombre="JJVV Vista Hermosa",
+            tipo=tipo_jjvv,
+            territorio=self.terr_a,
+            activa=True,
+        )
+        vecino = Vecino.objects.create(
+            rut="19.123.456-7",
+            nombre_completo="Claudia Pardo",
+            telefono="+56987654321",
+            territorio=self.terr_a,
+        )
+        Dirigencia.objects.create(
+            vecino=vecino,
+            junta_vecinos=org,
+            cargo_dirigencia="Presidente",
+            fecha_inicio=self.hoy - timedelta(days=30),
+            vigente=True,
+        )
+        comp_propio = Compromiso.objects.create(
+            codigo="COM-UX-01",
+            titulo="Reparación de luminaria pasaje Norte",
+            territorio=self.deleg_a,
+            sector=self.terr_a,
+            vecino=vecino,
+            responsable=self.func1,
+            creado_por=self.sup_a,
+            estado="Pendiente",
+            area="Alumbrado público",
+            solicitante=vecino.nombre_completo,
+            fecha=self.hoy,
+            plazo="5 días",
+            fecha_limite=self.hoy + timedelta(days=5),
+        )
+        comp_ajeno = Compromiso.objects.create(
+            codigo="COM-UX-02",
+            titulo="Compromiso de otro funcionario",
+            territorio=self.deleg_a,
+            responsable=self.func2,
+            creado_por=self.sup_a,
+            estado="Pendiente",
+            area="Gestión territorial",
+            solicitante="Otro Vecino",
+            fecha=self.hoy,
+            plazo="5 días",
+            fecha_limite=self.hoy + timedelta(days=5),
+        )
+
+        self.client.force_login(self.func1)
+
+        # En /agenda/ aparece el acceso directo "Registrar evidencia" solo para su compromiso abierto
+        resp_agenda = self.client.get(reverse("principal:agenda"))
+        self.assertEqual(resp_agenda.status_code, 200)
+        self.assertContains(resp_agenda, f"{reverse('principal:actividades')}?compromiso={comp_propio.id}")
+        self.assertNotContains(resp_agenda, f"{reverse('principal:actividades')}?compromiso={comp_ajeno.id}")
+
+        # En /actividades/?compromiso=<id> válido se preseleccionan compromiso y organización asociada
+        resp_act = self.client.get(reverse("principal:actividades"), {"compromiso": comp_propio.id})
+        self.assertEqual(resp_act.status_code, 200)
+        self.assertEqual(resp_act.context["compromiso_preseleccionado"], comp_propio)
+        self.assertEqual(resp_act.context["junta_preseleccionada_id"], org.id)
+        html_act = resp_act.content.decode("utf-8")
+        self.assertIn(comp_propio.codigo, html_act)
+        self.assertIn(f'<option value="{org.id}" selected>', html_act)
+        self.assertIn("Claudia Pardo", html_act)
+
+        # Con ?compromiso=<id> ajeno no debe preseleccionarse nada
+        resp_ajeno = self.client.get(reverse("principal:actividades"), {"compromiso": comp_ajeno.id})
+        self.assertEqual(resp_ajeno.status_code, 200)
+        self.assertIsNone(resp_ajeno.context["compromiso_preseleccionado"])
+
+        # Al enviar evidencia vinculada al compromiso existente no duplica el compromiso
+        total_comp_antes = Compromiso.objects.count()
+        resp_post = self.client.post(
+            reverse("principal:actividades"),
+            {
+                "fecha": self.hoy.isoformat(),
+                "actividad": comp_propio.titulo,
+                "accion": "Cambio de ampolleta ejecutado en terreno",
+                "rut_vecino": vecino.rut,
+                "contacto": vecino.nombre_completo,
+                "telefono": vecino.telefono,
+                "junta_vecinos_id": str(org.id),
+                "compromiso_existente_id": str(comp_propio.id),
+                "fotografia": _archivo_png("ev_comp.png"),
+            },
+        )
+        self.assertEqual(resp_post.status_code, 302)
+        self.assertEqual(Compromiso.objects.count(), total_comp_antes)
+        ev = Evidencia.objects.get(compromiso_vinculado=comp_propio)
+        self.assertEqual(ev.funcionario, self.func1)
+
+    def test_aviso_compromisos_abiertos_al_registrar_ausencia(self):
+        # 2 compromisos abiertos durante/pendientes en el rango y 1 ya completado (no debe contarse)
+        Compromiso.objects.create(
+            codigo="COM-AUS-01",
+            titulo="Compromiso pendiente en rango",
+            territorio=self.deleg_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Pendiente",
+            area="Gestión territorial",
+            solicitante="Vecino 1",
+            fecha=self.hoy,
+            plazo="2 días",
+            fecha_limite=self.hoy + timedelta(days=1),
+        )
+        Compromiso.objects.create(
+            codigo="COM-AUS-02",
+            titulo="Compromiso vencido aún abierto",
+            territorio=self.deleg_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="En proceso",
+            area="Gestión territorial",
+            solicitante="Vecino 2",
+            fecha=self.hoy - timedelta(days=4),
+            plazo="Vencido",
+            fecha_limite=self.hoy - timedelta(days=1),
+        )
+        Compromiso.objects.create(
+            codigo="COM-AUS-CERR",
+            titulo="Compromiso cerrado",
+            territorio=self.deleg_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Completado",
+            area="Gestión territorial",
+            solicitante="Vecino 3",
+            fecha=self.hoy,
+            plazo="Cerrado",
+            fecha_limite=self.hoy,
+        )
+
+        self.client.force_login(self.sup_a)
+        resp = self.client.post(
+            reverse("principal:registrar_ausencia"),
+            {
+                "funcionario_id": str(self.func1.id),
+                "trimestre_id": str(self.trimestre_abierto.id),
+                "tipo_ausencia": "Licencia Médica",
+                "fecha_inicio": self.hoy.isoformat(),
+                "fecha_termino": (self.hoy + timedelta(days=2)).isoformat(),
+                "dias_descontados": "3",
+                "observacion": "Reposo médico",
+            },
+            follow=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        mensajes = [str(m) for m in resp.context["messages"]]
+        aviso = next((m for m in mensajes if "2 compromisos abiertos" in m), None)
+        self.assertIsNotNone(aviso)
+        self.assertIn(reverse("principal:agenda"), aviso)
+        self.assertIn(f"delegacion_id={self.deleg_a.id}", aviso)
+
+    def test_panel_estado_neutro_sin_metas_individuales_y_accesos_directos(self):
+        casos = [
+            (self.coord, reverse("principal:coordinacion")),
+            (self.admin, reverse("principal:administracion")),
+            (self.sup_a, reverse("principal:equipo")),
+            (self.func1, reverse("principal:actividades")),
+        ]
+        for usuario, url_esperada in casos:
+            self.client.force_login(usuario)
+            resp = self.client.get(reverse("principal:panel"))
+            self.assertEqual(resp.status_code, 200)
+            self.assertTrue(resp.context["sin_metas_individuales"])
+            html = resp.content.decode("utf-8")
+            self.assertIn("Sin metas individuales asignadas en este período", html)
+            self.assertIn(url_esperada, html)
+            self.assertNotIn(">Crítico<", html)
+            self.assertEqual(html.count('class="panel-cards-grid"'), 2)
+
+    def test_bloqueo_visual_trimestre_cerrado_badges_laterales_y_filtros(self):
+        # Crear evidencia pendiente y compromiso vencido para probar badges laterales
+        Evidencia.objects.create(
+            codigo="EVI-UX-PEND",
+            funcionario=self.func1,
+            estado="Pendiente",
+            fecha_registro=self.hoy,
+            item_medir="Atención",
+            solicitud="Solicitud pendiente",
+            accion="Acción",
+            contacto_nombre="Vecino",
+            contacto_telefono="+56912345678",
+            trimestre=self.trimestre_abierto,
+        )
+        Compromiso.objects.create(
+            codigo="COM-UX-VENC",
+            titulo="Compromiso vencido badge",
+            territorio=self.deleg_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Pendiente",
+            area="Gestión territorial",
+            solicitante="Vecino",
+            fecha=self.hoy - timedelta(days=5),
+            plazo="Vencido",
+            fecha_limite=self.hoy - timedelta(days=2),
+        )
+
+        # Badges en barra lateral para Delegado
+        self.client.force_login(self.sup_a)
+        resp_eq = self.client.get(reverse("principal:equipo"))
+        self.assertEqual(resp_eq.context["badge_verificacion_pendientes"], 1)
+        self.assertEqual(resp_eq.context["badge_agenda_vencidos"], 1)
+        self.assertContains(resp_eq, "Tubos del Período")
+        self.assertContains(resp_eq, "Compromisos y cartas en seguimiento")
+
+        # Filtros con botón Limpiar filtros en /equipo/, /agenda/ y /administracion/auditoria/
+        resp_eq_f = self.client.get(reverse("principal:equipo"), {"estado": "Crítico"})
+        self.assertContains(resp_eq_f, "Limpiar filtros")
+
+        resp_ag_f = self.client.get(reverse("principal:agenda"), {"estado": "Pendiente"})
+        self.assertContains(resp_ag_f, "Limpiar filtros")
+        self.assertContains(resp_ag_f, 'onchange="this.form.submit()"')
+
+        self.client.force_login(self.admin)
+        resp_aud_f = self.client.get(reverse("principal:auditoria_lista"), {"entidad": "Evidencia"})
+        self.assertContains(resp_aud_f, "Limpiar filtros")
+
+        # Aviso previo de pendientes al cerrar trimestre en /administracion/ y /coordinacion/
+        resp_adm = self.client.get(reverse("principal:administracion"), {"tab": "periodos"})
+        self.assertContains(resp_adm, 'data-pendientes-total="1"')
+
+        self.client.force_login(self.coord)
+        resp_crd = self.client.get(reverse("principal:coordinacion"), {"tab": "periodos"})
+        self.assertContains(resp_crd, 'data-pendientes-total="1"')
+
+        # Cerrar trimestre -> banner "Trimestre cerrado — modo solo lectura" en las 5 vistas
+        self.trimestre_abierto.cerrado = True
+        self.trimestre_abierto.save(update_fields=["cerrado"])
+
+        self.client.force_login(self.func1)
+        for url_name in ("principal:actividades", "principal:agenda", "principal:area_social"):
+            resp_cerr = self.client.get(reverse(url_name))
+            self.assertEqual(resp_cerr.status_code, 200)
+            self.assertContains(resp_cerr, "Trimestre cerrado — modo solo lectura")
+
+        self.client.force_login(self.sup_a)
+        for url_name in ("principal:verificacion", "principal:equipo"):
+            resp_cerr = self.client.get(reverse(url_name))
+            self.assertEqual(resp_cerr.status_code, 200)
+            self.assertContains(resp_cerr, "Trimestre cerrado — modo solo lectura")
+
+
+class AjustesFinalesGraficosYTareasAutogestionadasTests(BaseSGRTestCase):
+    def test_graficos_etiquetas_completas_y_horizontales_sin_recorte(self):
+        nombre_meta_largo = "Atenciones territoriales resueltas con respaldo JJVV"
+        cat = CatalogoMeta.objects.create(
+            codigo="M-GRAF-01",
+            nombre=nombre_meta_largo,
+            cargo_sugerido=self.cargo_gestor,
+            activa=True,
+        )
+        AsignacionMeta.objects.create(
+            funcionario=self.func1,
+            trimestre=self.trimestre_abierto,
+            catalogo_meta=cat,
+            cantidad_exigida=10,
+            ponderacion=100,
+        )
+        self.func1.first_name = "Alejandra Constanza"
+        self.func1.last_name = "Villalobos Contreras"
+        self.func1.save(update_fields=["first_name", "last_name"])
+
+        res_func = calcular_resumen_funcionario(
+            self.func1,
+            self.trimestre_abierto.fecha_inicio,
+            self.trimestre_abierto.fecha_termino,
+            hoy=self.hoy,
+        )
+        self.assertEqual(res_func["charts"]["metas"]["labels"], [nombre_meta_largo])
+
+        self.client.force_login(self.func1)
+        resp_panel = self.client.get(reverse("principal:panel"))
+        self.assertEqual(resp_panel.status_code, 200)
+        self.assertContains(resp_panel, nombre_meta_largo)
+        self.assertContains(resp_panel, "maxRotation: 0")
+        self.assertContains(resp_panel, "minRotation: 0")
+        self.assertContains(resp_panel, "autoSkip: false")
+        self.assertContains(resp_panel, "dividirEtiquetaHorizontal")
+
+        self.client.force_login(self.sup_a)
+        resp_equipo = self.client.get(reverse("principal:equipo"))
+        self.assertEqual(resp_equipo.status_code, 200)
+        self.assertContains(resp_equipo, "Alejandra Constanza Villalobos Contreras")
+        self.assertContains(resp_equipo, "maxRotation: 0")
+        self.assertContains(resp_equipo, "minRotation: 0")
+        self.assertContains(resp_equipo, "autoSkip: false")
+        self.assertContains(resp_equipo, "dividirEtiquetaHorizontal")
+
+    def test_funcionario_crea_tarea_propia_bloquea_terceros_y_trimestre_cerrado(self):
+        self.client.force_login(self.func1)
+        resp_panel = self.client.get(reverse("principal:panel"))
+        self.assertEqual(resp_panel.status_code, 200)
+        self.assertContains(resp_panel, "+ Nueva tarea propia")
+        self.assertContains(resp_panel, 'id="modalTareaPropia"')
+
+        # 1. Crear tarea propia válida
+        fecha_lim = (self.hoy + timedelta(days=4)).isoformat()
+        resp_crear = self.client.post(
+            reverse("principal:crear_tarea_propia"),
+            {
+                "titulo": "Seguimiento interno vecinal",
+                "descripcion": "Recordatorio operativo propio",
+                "prioridad": "Media",
+                "fecha_limite": fecha_lim,
+                "territorio_id": str(self.terr_a.id),
+                "next": "panel",
+            },
+        )
+        self.assertEqual(resp_crear.status_code, 302)
+        tarea = Compromiso.objects.get(titulo="Seguimiento interno vecinal")
+        self.assertEqual(tarea.responsable, self.func1)
+        self.assertEqual(tarea.creado_por, self.func1)
+        self.assertTrue(tarea.es_autogestionada)
+        self.assertTrue(tarea.codigo.startswith("AUTO-"))
+
+        # Etiqueta sobria visible en /panel/ y /agenda/
+        resp_panel_despues = self.client.get(reverse("principal:panel"))
+        self.assertContains(resp_panel_despues, "Autogestionada · Sin puntaje")
+        resp_agenda = self.client.get(reverse("principal:agenda"))
+        self.assertContains(resp_agenda, "Autogestionada · Sin puntaje")
+
+        # 2. Bloqueo en servidor si intenta asignar a otro usuario
+        total_antes = Compromiso.objects.count()
+        resp_tercero_1 = self.client.post(
+            reverse("principal:crear_tarea_propia"),
+            {
+                "funcionario_id": str(self.func2.id),
+                "titulo": "Intento asignar a colega",
+                "fecha_limite": fecha_lim,
+            },
+        )
+        self.assertEqual(resp_tercero_1.status_code, 403)
+        resp_tercero_2 = self.client.post(
+            reverse("principal:crear_tarea_propia"),
+            {
+                "responsable_id": str(self.func2.id),
+                "titulo": "Intento responsable colega",
+                "fecha_limite": fecha_lim,
+            },
+        )
+        self.assertEqual(resp_tercero_2.status_code, 403)
+        self.assertEqual(Compromiso.objects.count(), total_antes)
+
+        # 3. Bloqueo visual y de servidor cuando el trimestre está cerrado
+        self.trimestre_abierto.cerrado = True
+        self.trimestre_abierto.save(update_fields=["cerrado"])
+
+        resp_panel_cerrado = self.client.get(reverse("principal:panel"))
+        self.assertContains(resp_panel_cerrado, "Trimestre cerrado — modo solo lectura")
+
+        resp_post_cerrado = self.client.post(
+            reverse("principal:crear_tarea_propia"),
+            {
+                "titulo": "Intento en trimestre cerrado",
+                "fecha_limite": fecha_lim,
+            },
+        )
+        self.assertEqual(resp_post_cerrado.status_code, 302)
+        self.assertFalse(Compromiso.objects.filter(titulo="Intento en trimestre cerrado").exists())
+
+    def test_tarea_autogestionada_suma_cero_puntos_y_no_altera_cumplimiento_ni_semaforo(self):
+        cat = CatalogoMeta.objects.create(
+            codigo="M-AUTO-01",
+            nombre="Atenciones territoriales válidas",
+            cargo_sugerido=self.cargo_gestor,
+            activa=True,
+        )
+        asig = AsignacionMeta.objects.create(
+            funcionario=self.func1,
+            trimestre=self.trimestre_abierto,
+            catalogo_meta=cat,
+            cantidad_exigida=10,
+            ponderacion=100,
+        )
+        # Evidencia regular válida aprobada (10% de cumplimiento)
+        Evidencia.objects.create(
+            codigo="EVI-BASE-AUTO",
+            funcionario=self.func1,
+            estado="Aprobada",
+            fecha_registro=self.hoy,
+            item_medir=cat.nombre,
+            solicitud="Atención regular",
+            accion="Resolución territorial",
+            contacto_nombre="Vecino Base",
+            contacto_telefono="+56911112222",
+            trimestre=self.trimestre_abierto,
+            asignacion_meta=asig,
+        )
+        res_antes = calcular_resumen_funcionario(
+            self.func1,
+            self.trimestre_abierto.fecha_inicio,
+            self.trimestre_abierto.fecha_termino,
+            hoy=self.hoy,
+        )
+        self.assertEqual(res_antes["ev_puntaje_valido"], 1)
+        self.assertEqual(res_antes["porcentaje_avance"], 10.0)
+
+        # Funcionario crea tarea propia
+        self.client.force_login(self.func1)
+        self.client.post(
+            reverse("principal:crear_tarea_propia"),
+            {
+                "titulo": "Tarea personal sin puntaje",
+                "descripcion": "Gestión de organización interna",
+                "fecha_limite": (self.hoy + timedelta(days=3)).isoformat(),
+            },
+        )
+        tarea_auto = Compromiso.objects.get(titulo="Tarea personal sin puntaje")
+
+        # Incluso si se completa la tarea y se aprueba una evidencia vinculada con contacto completo, suma 0 puntos
+        tarea_auto.estado = "Completado"
+        tarea_auto.save(update_fields=["estado"])
+        ev_auto = Evidencia.objects.create(
+            codigo="EVI-AUTO-01",
+            funcionario=self.func1,
+            estado="Aprobada",
+            fecha_registro=self.hoy,
+            item_medir=cat.nombre,
+            solicitud="Respaldo de tarea autogestionada",
+            accion="Cierre interno",
+            contacto_nombre="Vecino Respaldo",
+            contacto_telefono="+56933334444",
+            trimestre=self.trimestre_abierto,
+            asignacion_meta=asig,
+            compromiso_vinculado=tarea_auto,
+        )
+        self.assertEqual(ev_auto.puntaje_valido, 0)
+
+        res_despues = calcular_resumen_funcionario(
+            self.func1,
+            self.trimestre_abierto.fecha_inicio,
+            self.trimestre_abierto.fecha_termino,
+            hoy=self.hoy,
+        )
+        self.assertEqual(res_despues["ev_puntaje_valido"], res_antes["ev_puntaje_valido"])
+        self.assertEqual(res_despues["puntaje_metas"], res_antes["puntaje_metas"])
+        self.assertEqual(res_despues["porcentaje_avance"], res_antes["porcentaje_avance"])
+        self.assertEqual(res_despues["meta_esperada_pct"], res_antes["meta_esperada_pct"])
+        self.assertEqual(res_despues["semaforo"], res_antes["semaforo"])
+
+        # También sin metas asignadas (fallback de metricas.py): una evidencia autogestionada no altera el %
+        self.client.force_login(self.func2)
+        self.client.post(
+            reverse("principal:crear_tarea_propia"),
+            {
+                "titulo": "Tarea propia sin metas",
+                "fecha_limite": (self.hoy + timedelta(days=2)).isoformat(),
+            },
+        )
+        tarea_f2 = Compromiso.objects.get(titulo="Tarea propia sin metas")
+        ev_f2 = Evidencia.objects.create(
+            codigo="EVI-AUTO-F2",
+            funcionario=self.func2,
+            estado="Aprobada",
+            fecha_registro=self.hoy,
+            item_medir="Autogestión",
+            solicitud="Actividad propia",
+            accion="Cierre",
+            contacto_nombre="Vecino F2",
+            contacto_telefono="+56944445555",
+            trimestre=self.trimestre_abierto,
+            compromiso_vinculado=tarea_f2,
+        )
+        self.assertEqual(ev_f2.puntaje_valido, 0)
+        res_f2 = calcular_resumen_funcionario(
+            self.func2,
+            self.trimestre_abierto.fecha_inicio,
+            self.trimestre_abierto.fecha_termino,
+            hoy=self.hoy,
+        )
+        self.assertEqual(res_f2["ev_puntaje_valido"], 0)
+        self.assertEqual(res_f2["porcentaje_avance"], 0.0)

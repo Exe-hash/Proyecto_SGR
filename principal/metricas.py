@@ -16,7 +16,7 @@ from .models import (
     Meta,
     Trimestre,
 )
-from .reglas import es_registro_aprobado
+from .reglas import es_registro_aprobado, es_tarea_autogestionada
 
 MESES_ES = (
     "", "Ene", "Feb", "Mar", "Abr", "May", "Jun",
@@ -175,7 +175,13 @@ def calcular_resumen_funcionario(
             funcionario=usuario,
             fecha_registro__range=(inicio_periodo, fin_periodo),
         )
-        .select_related("subtipo_atencion", "vecino", "meta_relacionada", "asignacion_meta")
+        .select_related(
+            "subtipo_atencion",
+            "vecino",
+            "meta_relacionada",
+            "asignacion_meta",
+            "compromiso_vinculado",
+        )
     )
     evidencias_lista = list(evidencias_qs)
 
@@ -195,7 +201,7 @@ def calcular_resumen_funcionario(
             Q(fecha_ejecucion__range=(inicio_periodo, fin_periodo))
             | Q(fecha_ejecucion__isnull=True, fecha_registro__date__range=(inicio_periodo, fin_periodo))
         )
-        .select_related("caso", "subtipo_atencion", "asignacion_meta")
+        .select_related("caso", "subtipo_atencion", "asignacion_meta", "compromiso_derivado")
     )
     gestiones_lista = list(gestiones_qs)
 
@@ -299,8 +305,11 @@ def calcular_resumen_funcionario(
 
     puntaje_metas = round(sum(item["resultado"] for item in metas_calculadas), 1)
 
-    if not metas_calculadas and len(evidencias_lista) > 0:
-        puntaje_metas = round(min(120.0, (ev_puntaje_valido / len(evidencias_lista)) * 100), 1)
+    evidencias_evaluables = [
+        e for e in evidencias_lista if not es_tarea_autogestionada(e.compromiso_vinculado)
+    ]
+    if not metas_calculadas and len(evidencias_evaluables) > 0:
+        puntaje_metas = round(min(120.0, (ev_puntaje_valido / len(evidencias_evaluables)) * 100), 1)
 
 
     if trimestre_obj:
@@ -410,7 +419,7 @@ def calcular_resumen_funcionario(
 
     charts = {
         "metas": {
-            "labels": [m["nombre"][:28] for m in metas_calculadas],
+            "labels": [m["nombre"] for m in metas_calculadas],
             "values": [m["cumplimiento"] for m in metas_calculadas],
         },
         "compromisos": {
@@ -592,7 +601,7 @@ def calcular_resumen_equipo(
     }
 
 
-    ev_deleg_lista = list(ev_deleg_qs.select_related("subtipo_atencion", "vecino"))
+    ev_deleg_lista = list(ev_deleg_qs.select_related("subtipo_atencion", "vecino", "compromiso_vinculado"))
     meses = _meses_en_rango(inicio_periodo, fin_periodo)
     tend_labels, tend_reg, tend_aprob = [], [], []
     for anio, mes, etiqueta in meses:
@@ -603,12 +612,12 @@ def calcular_resumen_equipo(
 
     charts = {
         "semaforo_equipo": {
-            "labels": [p["nombre"][:22] for p in equipo_calculado],
+            "labels": [p["nombre"] for p in equipo_calculado],
             "values": [p["porcentaje"] for p in equipo_calculado],
             "colors": [p["color"] for p in equipo_calculado],
         },
         "carga_trabajo": {
-            "labels": [p["nombre"][:22] for p in equipo_calculado],
+            "labels": [p["nombre"] for p in equipo_calculado],
             "registradas": [p["carga_total"] for p in equipo_calculado],
             "validas": [p["ev_puntaje_valido"] for p in equipo_calculado],
         },

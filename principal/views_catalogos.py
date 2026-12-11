@@ -36,7 +36,7 @@ from .models import (
     Trimestre,
     Vecino,
 )
-from .views import renderizar, requiere_roles, usuario_tiene_rol
+from .views import _contar_pendientes_trimestre, renderizar, requiere_roles, usuario_tiene_rol
 
 CATALOGOS_COORDINACION = {"trimestres", "catalogo-metas", "asignaciones-meta"}
 
@@ -280,12 +280,31 @@ def catalogo_lista(request, slug):
             accion_clase = "btn-outline-danger"
             es_borrado = True
 
+        confirm_msg = ""
+        if slug == "trimestres" and not obj.cerrado:
+            ev_p, soc_p = _contar_pendientes_trimestre(obj)
+            total_p = ev_p + soc_p
+            if total_p > 0:
+                confirm_msg = (
+                    f"El trimestre {obj.codigo} tiene {total_p} registro(s) en estado Pendiente "
+                    f"({ev_p} evidencia(s) y {soc_p} gestión(es) social(es)). "
+                    "¿Deseas cerrarlo de todas formas?"
+                )
+            else:
+                confirm_msg = (
+                    f"El trimestre {obj.codigo} no tiene registros en estado Pendiente (0). "
+                    "¿Confirmas su cierre en modo solo lectura?"
+                )
+        elif es_borrado:
+            confirm_msg = "¿Seguro que deseas eliminar este registro?"
+
         filas.append({
             "pk": obj.pk,
             "valores": cfg["fila"](obj),
             "accion_label": accion_label,
             "accion_clase": accion_clase,
             "es_borrado": es_borrado,
+            "confirm_msg": confirm_msg,
         })
 
     ctx_ret = _contexto_retorno_catalogo(request.user, slug, cfg)

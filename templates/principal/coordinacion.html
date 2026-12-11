@@ -369,17 +369,33 @@
                     <span class="badge bg-secondary">Cerrado</span>
                   {% else %}
                     <span class="badge bg-success">Abierto</span>
+                    {% if t.total_pendientes_cierre %}
+                      <div class="text-warning-emphasis small mt-1">{{ t.total_pendientes_cierre }} pendiente(s)</div>
+                    {% endif %}
                   {% endif %}
                 </td>
                 <td class="text-end pe-4 text-nowrap">
                   <div class="d-inline-flex gap-1">
                     <a href="{% url 'principal:catalogo_editar' 'trimestres' t.id %}" class="btn btn-sm btn-outline-primary">Editar</a>
+                    {% if t.cerrado %}
                     <form method="post" action="{% url 'principal:catalogo_accion' 'trimestres' t.id %}" class="m-0">
                       {% csrf_token %}
-                      <button type="submit" class="btn btn-sm {% if t.cerrado %}btn-outline-success{% else %}btn-outline-warning{% endif %}">
-                        {% if t.cerrado %}Reabrir{% else %}Cerrar{% endif %}
-                      </button>
+                      <button type="submit" class="btn btn-sm btn-outline-success">Reabrir</button>
                     </form>
+                    {% else %}
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-outline-warning"
+                      data-bs-toggle="modal"
+                      data-bs-target="#modalConfirmarCierreTrimestre"
+                      data-action-url="{% url 'principal:catalogo_accion' 'trimestres' t.id %}"
+                      data-trim-codigo="{{ t.codigo }}"
+                      data-trim-nombre="{{ t.nombre }}"
+                      data-pendientes-total="{{ t.total_pendientes_cierre }}"
+                      data-pendientes-evidencias="{{ t.evidencias_pendientes }}"
+                      data-pendientes-gestiones="{{ t.gestiones_pendientes }}"
+                    >Cerrar</button>
+                    {% endif %}
                   </div>
                 </td>
               </tr>
@@ -393,4 +409,6 @@
     </div>
   </div>
 </div>
+
+{% include "principal/partials/modal_cierre_trimestre.html" %}
 {% endblock %}

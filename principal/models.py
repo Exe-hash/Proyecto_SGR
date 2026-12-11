@@ -613,6 +613,13 @@ class Compromiso(models.Model):
     def __str__(self):
         return f"{self.codigo} - {self.titulo}"
 
+    @property
+    def es_autogestionada(self):
+        return (
+            (self.area or "").strip() == "Tarea autogestionada"
+            or (self.codigo or "").strip().upper().startswith("AUTO-")
+        )
+
 
 class Meta(models.Model):
     """Modelo vigente de metas por cargo (se mantiene para compatibilidad gradual)."""
@@ -744,6 +751,8 @@ class Evidencia(models.Model):
         if self.estado != "Aprobada":
             return 0
         if self.es_usuario_delegado:
+            return 0
+        if self.compromiso_vinculado and self.compromiso_vinculado.es_autogestionada:
             return 0
         if self.subtipo_atencion and self.subtipo_atencion.es_coordinacion:
             return 0
@@ -901,6 +910,8 @@ class GestionSocial(models.Model):
     def puntaje_valido(self):
         """Suma 1 punto si está aprobada, no es coordinación preparatoria y tiene nombre y teléfono."""
         if self.validacion not in ("Aprobado", "Aprobada"):
+            return 0
+        if self.compromiso_derivado and self.compromiso_derivado.es_autogestionada:
             return 0
         if self.subtipo_atencion and self.subtipo_atencion.es_coordinacion:
             return 0

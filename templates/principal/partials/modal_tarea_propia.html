@@ -1,0 +1,64 @@
+<div class="modal fade" id="modalTareaPropia" tabindex="-1" aria-labelledby="modalTareaPropiaLabel" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-content border-0 shadow rounded-4">
+      <form method="post" action="{% url 'principal:crear_tarea_propia' %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ next_tarea_propia|default:'panel' }}">
+        <div class="modal-header border-bottom">
+          <div>
+            <h5 class="modal-title fw-bold mb-1" id="modalTareaPropiaLabel">Nueva tarea propia</h5>
+            <span class="badge bg-light text-secondary border">Autogestionada · Sin puntaje</span>
+          </div>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+        </div>
+        <div class="modal-body">
+          <fieldset {% if trimestre_cerrado %}disabled{% endif %}>
+            <div class="alert alert-light border small text-muted mb-3">
+              Esta tarea queda registrada únicamente bajo tu responsabilidad para organización personal y seguimiento. No otorga puntaje ni modifica tu porcentaje de cumplimiento, meta esperada ni semáforo.
+            </div>
+            <div class="row g-3">
+              <div class="col-md-6">
+                <label class="form-label small fw-bold">Responsable</label>
+                <input type="text" class="form-control bg-light" value="{{ nombre_usuario }} (Uso propio)" readonly>
+              </div>
+              <div class="col-md-6">
+                <label for="tareaPropiaTerritorio" class="form-label small fw-bold">Territorio / Sector</label>
+                <select id="tareaPropiaTerritorio" name="territorio_id" class="form-select">
+                  <option value="">Sin territorio específico</option>
+                  {% for t in territorios_tarea_propia %}
+                    <option value="{{ t.id }}">{{ t.nombre }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="col-12">
+                <label for="tareaPropiaTitulo" class="form-label small fw-bold">Título de la tarea *</label>
+                <input type="text" id="tareaPropiaTitulo" name="titulo" class="form-control" maxlength="150" placeholder="Ej: Seguimiento interno a solicitud vecinal" required>
+              </div>
+              <div class="col-12">
+                <label for="tareaPropiaDescripcion" class="form-label small fw-bold">Descripción / Notas</label>
+                <textarea id="tareaPropiaDescripcion" name="descripcion" class="form-control" rows="3" placeholder="Detalle breve de la gestión o recordatorio operativo."></textarea>
+              </div>
+              <div class="col-md-6">
+                <label for="tareaPropiaPrioridad" class="form-label small fw-bold">Prioridad</label>
+                <select id="tareaPropiaPrioridad" name="prioridad" class="form-select">
+                  <option value="Baja">Baja</option>
+                  <option value="Media" selected>Media</option>
+                  <option value="Alta">Alta</option>
+                  <option value="Urgente">Urgente</option>
+                </select>
+              </div>
+              <div class="col-md-6">
+                <label for="tareaPropiaFecha" class="form-label small fw-bold">Fecha límite *</label>
+                <input type="date" id="tareaPropiaFecha" name="fecha_limite" class="form-control" value="{% now 'Y-m-d' %}" required>
+              </div>
+            </div>
+          </fieldset>
+        </div>
+        <div class="modal-footer border-top-0">
+          <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancelar</button>
+          <button type="submit" class="btn btn-danger fw-bold px-4" style="background-color: #ad0007;" {% if trimestre_cerrado %}disabled{% endif %}>Guardar tarea propia</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>

@@ -8,6 +8,8 @@ from .models import Dirigencia, Evidencia, GestionSocial, JuntaVecinos, Trimestr
 
 LIMITE_DIARIO_ACTIVIDADES = 7
 
+AREA_TAREA_AUTOGESTIONADA = "Tarea autogestionada"
+
 ESTADOS_APROBADOS = {"Aprobada", "Aprobado"}
 
 ESTADOS_VERIFICACION_OFICIALES = (
@@ -252,11 +254,22 @@ def obtener_o_actualizar_vecino(
     )
 
 
+def es_tarea_autogestionada(compromiso) -> bool:
+    """Indica si un Compromiso corresponde a una tarea autogestionada por el propio funcionario (sin puntaje)."""
+    if not compromiso:
+        return False
+    area_limpia = (getattr(compromiso, "area", "") or "").strip()
+    codigo_limpio = (getattr(compromiso, "codigo", "") or "").strip().upper()
+    return area_limpia == AREA_TAREA_AUTOGESTIONADA or codigo_limpio.startswith("AUTO-")
+
+
 def motivos_sin_puntaje_evidencia(evidencia: Evidencia) -> list[str]:
     """Devuelve las razones de negocio por las cuales una evidencia no suma puntaje."""
     motivos = []
     if evidencia.es_usuario_delegado:
         motivos.append("Solicitante es el Delegado (no contabiliza)")
+    if es_tarea_autogestionada(evidencia.compromiso_vinculado):
+        motivos.append("Autogestionada · Sin puntaje")
     if evidencia.subtipo_atencion and evidencia.subtipo_atencion.es_coordinacion:
         motivos.append("Coordinación preparatoria (no pondera)")
 
@@ -275,6 +288,8 @@ def motivos_sin_puntaje_evidencia(evidencia: Evidencia) -> list[str]:
 def motivos_sin_puntaje_gestion(gestion: GestionSocial) -> list[str]:
     """Devuelve las razones de negocio por las cuales una gestión social no suma puntaje."""
     motivos = []
+    if es_tarea_autogestionada(gestion.compromiso_derivado):
+        motivos.append("Autogestionada · Sin puntaje")
     if gestion.subtipo_atencion and gestion.subtipo_atencion.es_coordinacion:
         motivos.append("Coordinación preparatoria (no pondera)")
     nombre_ok = bool((gestion.caso.usuario_nombre or "").strip())

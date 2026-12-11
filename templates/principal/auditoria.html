@@ -59,7 +59,9 @@
         <input type="search" name="q" class="form-control form-control-sm" placeholder="ID, valor u obs." value="{{ busqueda }}">
       </div>
       <div class="col-12 d-flex justify-content-end gap-2 mt-2">
-        <a href="{% url 'principal:auditoria_lista' %}" class="btn btn-sm btn-light border">Limpiar</a>
+        {% if tiene_filtros_activos %}
+          <a href="{% url 'principal:auditoria_lista' %}" class="btn btn-sm btn-outline-secondary fw-semibold">Limpiar filtros</a>
+        {% endif %}
         <button type="submit" class="btn btn-sm btn-danger fw-bold px-3" style="background-color: #ad0007;">Filtrar</button>
       </div>
     </div>
