@@ -1,10 +1,45 @@
+import os
 import re
 import uuid
 from typing import Optional
 
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from django.urls import reverse
+from django.utils import timezone
 from rest_framework import serializers
 
-from principal.models import Compromiso, Delegacion, Vecino
+from principal.models import (
+    AsignacionMeta,
+    Compromiso,
+    Delegacion,
+    Evidencia,
+    Hito,
+    JuntaVecinos,
+    SubtipoAtencion,
+    Territorio,
+    Trimestre,
+    Vecino,
+)
+from principal.reglas import (
+    motivos_sin_puntaje_evidencia,
+    obtener_o_actualizar_vecino,
+    obtener_trimestre_para_fecha,
+    validar_limite_diario,
+    validar_semana_abierta,
+    vincular_vecino_a_organizacion,
+)
+
+EXTENSIONES_FOTO_PERMITIDAS = {".jpg", ".jpeg", ".png"}
+MAX_FOTO_BYTES = 5 * 1024 * 1024  # 5 MB
+
+
+def _generar_codigo_unico(modelo, prefijo: str) -> str:
+    for _ in range(10):
+        codigo = f"{prefijo}-{uuid.uuid4().hex[:5].upper()}"
+        if not modelo.objects.filter(codigo=codigo).exists():
+            return codigo
+    return f"{prefijo}-{uuid.uuid4().hex[:8].upper()}"
 
 
 # =====================================================================
@@ -257,3 +292,508 @@ class CompromisoUsuarioSerializer(CompromisoBaseSerializer):
             "responsable_nombre",
             "actualizado_en",
         ]
+
+
+# =====================================================================
+# MÓVIL ANDROID (ROL FUNCIONARIO): OPCIONES Y EVIDENCIAS
+# =====================================================================
+
+class FuncionarioResumenSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    username = serializers.CharField()
+    nombre_completo = serializers.CharField()
+    email = serializers.EmailField(allow_blank=True)
+    rol = serializers.CharField()
+    delegacion_id = serializers.IntegerField(allow_null=True)
+    delegacion_nombre = serializers.CharField(allow_null=True)
+    cargo_id = serializers.IntegerField(allow_null=True)
+    cargo_nombre = serializers.CharField(allow_null=True)
+    es_area_social = serializers.BooleanField()
+
+
+class TrimestreOpcionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Trimestre
+        fields = [
+            "id",
+            "codigo",
+            "nombre",
+            "fecha_inicio",
+            "fecha_termino",
+            "cerrado",
+        ]
+
+
+class AsignacionMetaOpcionSerializer(serializers.ModelSerializer):
+    catalogo_meta_id = serializers.IntegerField(source="catalogo_meta.id", read_only=True)
+    codigo = serializers.CharField(source="catalogo_meta.codigo", read_only=True)
+    nombre = serializers.CharField(source="catalogo_meta.nombre", read_only=True)
+    es_porcentual = serializers.BooleanField(source="catalogo_meta.es_porcentual", read_only=True)
+    trimestre_codigo = serializers.CharField(source="trimestre.codigo", read_only=True)
+
+    class Meta:
+        model = AsignacionMeta
+        fields = [
+            "id",
+            "catalogo_meta_id",
+            "codigo",
+            "nombre",
+            "trimestre_id",
+            "trimestre_codigo",
+            "cantidad_exigida",
+            "ponderacion",
+            "es_porcentual",
+        ]
+
+
+class SubtipoAtencionOpcionSerializer(serializers.ModelSerializer):
+    tipo_atencion_nombre = serializers.CharField(source="tipo_atencion.nombre", read_only=True)
+    area = serializers.CharField(source="tipo_atencion.area", read_only=True)
+    etiqueta = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SubtipoAtencion
+        fields = [
+            "id",
+            "nombre",
+            "tipo_atencion_id",
+            "tipo_atencion_nombre",
+            "area",
+            "es_coordinacion",
+            "etiqueta",
+        ]
+
+    def get_etiqueta(self, obj: SubtipoAtencion) -> str:
+        return str(obj)
+
+
+class HitoOpcionSerializer(serializers.ModelSerializer):
+    territorio_nombre = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Hito
+        fields = [
+            "id",
+            "nombre",
+            "estado",
+            "fecha_comprometida",
+            "territorio_id",
+            "territorio_nombre",
+        ]
+
+    def get_territorio_nombre(self, obj: Hito) -> Optional[str]:
+        return str(obj.territorio) if obj.territorio else None
+
+
+class OrganizacionOpcionSerializer(serializers.ModelSerializer):
+    tipo_nombre = serializers.CharField(source="nombre_tipo", read_only=True)
+    territorio_nombre = serializers.CharField(source="etiqueta_territorio", read_only=True)
+
+    class Meta:
+        model = JuntaVecinos
+        fields = [
+            "id",
+            "nombre",
+            "tipo_nombre",
+            "territorio_id",
+            "territorio_nombre",
+        ]
+
+
+class TerritorioOpcionSerializer(serializers.ModelSerializer):
+    delegacion_nombre = serializers.CharField(source="delegacion.nombre", read_only=True)
+
+    class Meta:
+        model = Territorio
+        fields = [
+            "id",
+            "nombre",
+            "delegacion_id",
+            "delegacion_nombre",
+        ]
+
+
+class MisOpcionesResponseSerializer(serializers.Serializer):
+    funcionario = FuncionarioResumenSerializer()
+    trimestre_actual = TrimestreOpcionSerializer(allow_null=True)
+    fecha_actual = serializers.DateField()
+    fecha_minima_semana = serializers.DateField()
+    actividades_hoy = serializers.IntegerField()
+    limite_diario = serializers.IntegerField()
+    disponibles_hoy = serializers.IntegerField()
+    asignaciones_meta = AsignacionMetaOpcionSerializer(many=True)
+    subtipos_atencion = SubtipoAtencionOpcionSerializer(many=True)
+    hitos = HitoOpcionSerializer(many=True)
+    organizaciones = OrganizacionOpcionSerializer(many=True)
+    territorios = TerritorioOpcionSerializer(many=True)
+
+
+class EvidenciaMovilSerializer(serializers.ModelSerializer):
+    """Representación de solo lectura de una evidencia para el Funcionario en Android."""
+
+    observacion_revision = serializers.SerializerMethodField()
+    revisor_nombre = serializers.SerializerMethodField()
+    puntaje_valido = serializers.IntegerField(read_only=True)
+    motivos_sin_puntaje = serializers.SerializerMethodField()
+    subtipo_atencion_nombre = serializers.SerializerMethodField()
+    asignacion_meta_nombre = serializers.SerializerMethodField()
+    hito_nombre = serializers.SerializerMethodField()
+    trimestre_codigo = serializers.SerializerMethodField()
+    compromiso_vinculado_codigo = serializers.SerializerMethodField()
+    archivo_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Evidencia
+        fields = [
+            "id",
+            "codigo",
+            "fecha_registro",
+            "item_medir",
+            "solicitud",
+            "accion",
+            "estado",
+            "observacion_revision",
+            "revisor_nombre",
+            "fecha_revision",
+            "puntaje_valido",
+            "motivos_sin_puntaje",
+            "es_usuario_delegado",
+            "contacto_nombre",
+            "contacto_telefono",
+            "subtipo_atencion_id",
+            "subtipo_atencion_nombre",
+            "asignacion_meta_id",
+            "asignacion_meta_nombre",
+            "hito_id",
+            "hito_nombre",
+            "trimestre_id",
+            "trimestre_codigo",
+            "compromiso_vinculado_id",
+            "compromiso_vinculado_codigo",
+            "archivo_url",
+        ]
+        read_only_fields = fields
+
+    def get_observacion_revision(self, obj: Evidencia) -> str:
+        return obj.observacion_revision or obj.observacion or ""
+
+    def get_revisor_nombre(self, obj: Evidencia) -> Optional[str]:
+        if not obj.revisor:
+            return None
+        nombre = obj.revisor.get_full_name().strip()
+        return nombre or obj.revisor.get_username()
+
+    def get_motivos_sin_puntaje(self, obj: Evidencia) -> list[str]:
+        return motivos_sin_puntaje_evidencia(obj)
+
+    def get_subtipo_atencion_nombre(self, obj: Evidencia) -> Optional[str]:
+        return str(obj.subtipo_atencion) if obj.subtipo_atencion else None
+
+    def get_asignacion_meta_nombre(self, obj: Evidencia) -> Optional[str]:
+        return obj.asignacion_meta.catalogo_meta.nombre if obj.asignacion_meta else None
+
+    def get_hito_nombre(self, obj: Evidencia) -> Optional[str]:
+        return obj.hito.nombre if obj.hito else None
+
+    def get_trimestre_codigo(self, obj: Evidencia) -> Optional[str]:
+        return obj.trimestre.codigo if obj.trimestre else None
+
+    def get_compromiso_vinculado_codigo(self, obj: Evidencia) -> Optional[str]:
+        return obj.compromiso_vinculado.codigo if obj.compromiso_vinculado else None
+
+    def get_archivo_url(self, obj: Evidencia) -> Optional[str]:
+        if not obj.fotografia:
+            return None
+        ruta = reverse("api:evidencia-archivo", kwargs={"pk": obj.pk})
+        request = self.context.get("request")
+        return request.build_absolute_uri(ruta) if request else ruta
+
+
+class EvidenciaMovilCreateSerializer(serializers.Serializer):
+    """Creación de evidencia vía multipart/form-data desde la app Android."""
+
+    fecha_registro = serializers.DateField(
+        required=False,
+        allow_null=True,
+        help_text="Fecha de la actividad (YYYY-MM-DD). Si se omite, se usa la fecha actual.",
+    )
+    solicitud = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        help_text="Actividad, solicitud o problema atendido en terreno.",
+    )
+    accion = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        help_text="Acción realizada por el funcionario.",
+    )
+    fotografia = serializers.ImageField(
+        required=True,
+        help_text="Fotografía obligatoria de respaldo (JPG/PNG, máx. 5 MB).",
+    )
+    rut_vecino = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=15,
+    )
+    contacto_nombre = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=100,
+    )
+    contacto_telefono = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=50,
+    )
+    asignacion_meta = serializers.PrimaryKeyRelatedField(
+        queryset=AsignacionMeta.objects.select_related("catalogo_meta", "trimestre"),
+        required=False,
+        allow_null=True,
+    )
+    subtipo_atencion = serializers.PrimaryKeyRelatedField(
+        queryset=SubtipoAtencion.objects.filter(activo=True).select_related("tipo_atencion"),
+        required=False,
+        allow_null=True,
+    )
+    hito = serializers.PrimaryKeyRelatedField(
+        queryset=Hito.objects.exclude(estado="Suspendido"),
+        required=False,
+        allow_null=True,
+    )
+    sector = serializers.PrimaryKeyRelatedField(
+        queryset=Territorio.objects.filter(activo=True),
+        required=False,
+        allow_null=True,
+    )
+    junta_vecinos = serializers.PrimaryKeyRelatedField(
+        queryset=JuntaVecinos.objects.filter(activa=True),
+        required=False,
+        allow_null=True,
+    )
+    es_usuario_delegado = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="Marcar true si el solicitante es el propio Delegado (0 puntos).",
+    )
+    crear_compromiso = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="Si es true, deriva automáticamente un Compromiso en el Tubo de Seguimiento.",
+    )
+    delegacion_compromiso = serializers.PrimaryKeyRelatedField(
+        queryset=Delegacion.objects.filter(activa=True),
+        required=False,
+        allow_null=True,
+    )
+    fecha_limite_compromiso = serializers.DateField(
+        required=False,
+        allow_null=True,
+    )
+    area_compromiso = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="Gestión territorial",
+        max_length=100,
+    )
+    prioridad_compromiso = serializers.ChoiceField(
+        choices=[opcion[0] for opcion in Compromiso.PRIORIDAD_CHOICES],
+        required=False,
+        default="Media",
+    )
+
+    def to_internal_value(self, data):
+        if hasattr(data, "keys"):
+            campos_opcionales_vacios = {
+                "fecha_registro",
+                "fecha_limite_compromiso",
+                "asignacion_meta",
+                "subtipo_atencion",
+                "hito",
+                "sector",
+                "junta_vecinos",
+                "delegacion_compromiso",
+            }
+            datos_limpios = {}
+            for clave in data.keys():
+                valor = data.get(clave)
+                if clave in campos_opcionales_vacios and isinstance(valor, str) and not valor.strip():
+                    datos_limpios[clave] = None
+                else:
+                    datos_limpios[clave] = valor
+            data = datos_limpios
+        return super().to_internal_value(data)
+
+    def validate_solicitud(self, value: str) -> str:
+        limpio = value.strip()
+        if not limpio:
+            raise serializers.ValidationError("Debes indicar la actividad o solicitud realizada.")
+        return limpio
+
+    def validate_accion(self, value: str) -> str:
+        limpio = value.strip()
+        if not limpio:
+            raise serializers.ValidationError("Debes indicar la acción realizada.")
+        return limpio
+
+    def validate_fotografia(self, value):
+        ext = os.path.splitext(value.name or "")[1].lower()
+        if ext not in EXTENSIONES_FOTO_PERMITIDAS:
+            permitidas_txt = ", ".join(sorted(EXTENSIONES_FOTO_PERMITIDAS))
+            raise serializers.ValidationError(
+                f"Formato de archivo no permitido ({ext or 'desconocido'}). Use: {permitidas_txt}."
+            )
+        if value.size > MAX_FOTO_BYTES:
+            raise serializers.ValidationError(
+                "El archivo supera el tamaño máximo permitido de 5 MB."
+            )
+        return value
+
+    def validate(self, attrs):
+        request = self.context["request"]
+        usuario = request.user
+        hoy = timezone.localdate()
+        fecha_reg = attrs.get("fecha_registro") or hoy
+        attrs["fecha_registro"] = fecha_reg
+
+        # Regla 4 (cierre semanal automático) + bloqueo de trimestres cerrados (HU-28)
+        try:
+            validar_semana_abierta(fecha_reg, hoy=hoy)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"fecha_registro": list(exc.messages)})
+
+        # Regla 3 (tope diario de 7 actividades: evidencias + gestiones sociales)
+        try:
+            validar_limite_diario(usuario, fecha_reg)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"non_field_errors": list(exc.messages)})
+
+        asignacion_meta = attrs.get("asignacion_meta")
+        if asignacion_meta is not None:
+            if asignacion_meta.funcionario_id != usuario.id:
+                raise serializers.ValidationError(
+                    {"asignacion_meta": "La asignación de meta seleccionada no pertenece al funcionario autenticado."}
+                )
+            if asignacion_meta.trimestre.cerrado:
+                raise serializers.ValidationError(
+                    {"asignacion_meta": f"El trimestre '{asignacion_meta.trimestre.codigo}' asociado a esta meta está cerrado."}
+                )
+
+        if attrs.get("crear_compromiso"):
+            fecha_lim = attrs.get("fecha_limite_compromiso") or fecha_reg
+            if fecha_lim < fecha_reg:
+                raise serializers.ValidationError(
+                    {"fecha_limite_compromiso": "La fecha límite del compromiso no puede ser anterior a la fecha de registro."}
+                )
+            attrs["fecha_limite_compromiso"] = fecha_lim
+
+            perfil = getattr(usuario, "perfil", None)
+            delegacion = (
+                attrs.get("delegacion_compromiso")
+                or (perfil.delegacion if perfil and perfil.delegacion and perfil.delegacion.activa else None)
+                or Delegacion.objects.filter(activa=True).first()
+            )
+            if delegacion is None:
+                raise serializers.ValidationError(
+                    {"delegacion_compromiso": "No existe una delegación activa disponible para derivar el compromiso."}
+                )
+            sector = attrs.get("sector")
+            if sector and sector.delegacion_id != delegacion.id:
+                raise serializers.ValidationError(
+                    {"sector": "El territorio/sector seleccionado no pertenece a la delegación del compromiso."}
+                )
+            attrs["_delegacion_resuelta"] = delegacion
+
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        request = self.context["request"]
+        usuario = request.user
+
+        fecha_reg = validated_data["fecha_registro"]
+        solicitud = validated_data["solicitud"]
+        accion = validated_data["accion"]
+        fotografia = validated_data["fotografia"]
+        rut_vecino = (validated_data.get("rut_vecino") or "").strip()
+        contacto_nombre = (validated_data.get("contacto_nombre") or "").strip()
+        contacto_telefono = (validated_data.get("contacto_telefono") or "").strip()
+        asignacion_meta = validated_data.get("asignacion_meta")
+        subtipo_atencion = validated_data.get("subtipo_atencion")
+        hito = validated_data.get("hito")
+        sector = validated_data.get("sector")
+        junta_vecinos = validated_data.get("junta_vecinos")
+        es_usuario_delegado = validated_data.get("es_usuario_delegado", False)
+
+        trimestre_obj = obtener_trimestre_para_fecha(fecha_reg)
+
+        vecino_obj = obtener_o_actualizar_vecino(
+            rut=rut_vecino,
+            nombre=contacto_nombre,
+            telefono=contacto_telefono,
+            territorio=sector,
+        )
+        vincular_vecino_a_organizacion(vecino_obj, junta_vecinos.id if junta_vecinos else None)
+        if vecino_obj:
+            if not contacto_nombre:
+                contacto_nombre = vecino_obj.nombre_completo
+            if not contacto_telefono:
+                contacto_telefono = vecino_obj.telefono
+
+        item_medir_txt = (
+            asignacion_meta.catalogo_meta.nombre
+            if asignacion_meta
+            else (subtipo_atencion.nombre if subtipo_atencion else "Actividad territorial")
+        )[:150]
+
+        codigo_evi = _generar_codigo_unico(Evidencia, "EVI")
+        nueva_evidencia = Evidencia(
+            codigo=codigo_evi,
+            funcionario=usuario,
+            estado="Pendiente",
+            fecha_registro=fecha_reg,
+            item_medir=item_medir_txt,
+            solicitud=solicitud,
+            accion=accion,
+            vecino=vecino_obj,
+            contacto_nombre=contacto_nombre or None,
+            contacto_telefono=contacto_telefono or None,
+            subtipo_atencion=subtipo_atencion,
+            hito=hito,
+            trimestre=trimestre_obj,
+            es_usuario_delegado=es_usuario_delegado,
+            fotografia=fotografia,
+            asignacion_meta=asignacion_meta,
+        )
+
+        if validated_data.get("crear_compromiso"):
+            delegacion = validated_data["_delegacion_resuelta"]
+            fecha_lim = validated_data["fecha_limite_compromiso"]
+            area_comp = (validated_data.get("area_compromiso") or "Gestión territorial").strip() or "Gestión territorial"
+            prioridad_comp = validated_data.get("prioridad_compromiso") or "Media"
+            codigo_com = _generar_codigo_unico(Compromiso, "COM")
+
+            nuevo_compromiso = Compromiso.objects.create(
+                codigo=codigo_com,
+                titulo=solicitud[:250],
+                descripcion=accion,
+                territorio=delegacion,
+                sector=sector,
+                vecino=vecino_obj,
+                responsable=usuario,
+                creado_por=usuario,
+                trimestre=trimestre_obj,
+                prioridad=prioridad_comp,
+                area=area_comp,
+                solicitante=contacto_nombre or "Sin especificar",
+                fecha=fecha_reg,
+                plazo=fecha_lim.strftime("%Y-%m-%d"),
+                fecha_limite=fecha_lim,
+            )
+            nueva_evidencia.compromiso_vinculado = nuevo_compromiso
+
+        nueva_evidencia.save()
+        return nueva_evidencia

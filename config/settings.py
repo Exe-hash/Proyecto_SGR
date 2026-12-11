@@ -195,8 +195,9 @@ SIMPLE_JWT = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "API Sistema de Gestión de Requerimientos (SGR)",
     "DESCRIPTION": (
-        "API RESTful del SGR Municipal para la gestión de Delegaciones, "
-        "Vecinos y Compromisos con autenticación JWT y control de acceso por roles."
+        "API RESTful del SGR Municipal para la gestión de Delegaciones, Vecinos, "
+        "Compromisos y el módulo móvil Android (rol Funcionario: opciones, carga "
+        "multipart de evidencias con fotografía y descarga protegida) con autenticación JWT."
     ),
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
@@ -207,5 +208,8 @@ SPECTACULAR_SETTINGS = {
     },
     "SWAGGER_UI_SETTINGS": {
         "persistAuthorization": True,
+    },
+    "ENUM_NAME_OVERRIDES": {
+        "PrioridadCompromisoEnum": "principal.models.Compromiso.PRIORIDAD_CHOICES",
     },
 }
