@@ -15,14 +15,30 @@
     </div>
   </div>
 
+  {% include "principal/partials/banner_trimestre_cerrado.html" %}
+
   {% if actividades_hoy >= limite_diario %}
   <div class="alert alert-danger border-0 rounded-4 mb-4">
     Has alcanzado el límite diario de <strong>{{ limite_diario }} actividades</strong> para hoy.
   </div>
   {% endif %}
 
+  {% if compromiso_preseleccionado %}
+  <div class="alert alert-info border-0 rounded-4 shadow-sm mb-4">
+    <strong>Registrando evidencia para el compromiso {{ compromiso_preseleccionado.codigo }}:</strong>
+    {{ compromiso_preseleccionado.titulo }}
+    {% if compromiso_preseleccionado.fecha_limite %}
+      <span class="text-muted ms-1">(Plazo: {{ compromiso_preseleccionado.fecha_limite|date:"d/m/Y" }})</span>
+    {% endif %}
+    {% if compromiso_preseleccionado.es_autogestionada %}
+      <span class="badge bg-light text-secondary border ms-2">Autogestionada · Sin puntaje</span>
+    {% endif %}
+  </div>
+  {% endif %}
+
   <form id="activity-form" method="post" enctype="multipart/form-data">
     {% csrf_token %}
+    <fieldset {% if trimestre_cerrado %}disabled{% endif %}>
 
     <div class="card shadow-sm border-0 rounded-4 mb-4">
       <div class="card-body p-4">
@@ -68,11 +84,26 @@
         <div class="row g-3 mb-3">
           <div class="col-md-6">
             <label class="form-label fw-bold">Actividad / Solicitud / Problema *</label>
-            <textarea name="actividad" class="form-control" rows="3" required></textarea>
+            <textarea name="actividad" class="form-control" rows="3" required>{{ prellenado_actividad.actividad|default:"" }}</textarea>
           </div>
           <div class="col-md-6">
             <label class="form-label fw-bold">Acción Realizada *</label>
             <textarea name="accion" class="form-control" rows="3" required></textarea>
+          </div>
+        </div>
+
+        <div class="row g-3 mb-3">
+          <div class="col-12">
+            <label class="form-label fw-bold" for="compromiso-existente-select">Vincular a compromiso abierto (Opcional)</label>
+            <select id="compromiso-existente-select" name="compromiso_existente_id" class="form-select">
+              <option value="">-- Ningún compromiso previo --</option>
+              {% for comp in compromisos_abiertos_usuario %}
+                <option value="{{ comp.id }}" {% if compromiso_preseleccionado and compromiso_preseleccionado.id == comp.id %}selected{% endif %}>
+                  {{ comp.codigo }} — {{ comp.titulo }} ({{ comp.estado }}{% if comp.fecha_limite %} · Plazo {{ comp.fecha_limite|date:"d/m/Y" }}{% endif %}{% if comp.es_autogestionada %} · Autogestionada · Sin puntaje{% endif %})
+                </option>
+              {% endfor %}
+            </select>
+            <small class="text-muted">Al seleccionar un compromiso abierto, esta evidencia quedará vinculada a su seguimiento sin duplicarlo en el Tubo.</small>
           </div>
         </div>
 
@@ -107,16 +138,16 @@
         <div class="row g-3">
           <div class="col-md-4">
             <label class="form-label">RUT del vecino (autocompleta)</label>
-            <input type="text" id="actividad-rut" name="rut_vecino" class="form-control input-rut" maxlength="15" placeholder="Ej: 12.345.678-9">
+            <input type="text" id="actividad-rut" name="rut_vecino" class="form-control input-rut" maxlength="15" placeholder="Ej: 12.345.678-9" value="{{ prellenado_actividad.rut_vecino|default:'' }}">
             <small id="actividad-rut-msg" class="text-muted"></small>
           </div>
           <div class="col-md-4">
             <label class="form-label">Nombre de contacto</label>
-            <input type="text" id="actividad-contacto" name="contacto" class="form-control" maxlength="120">
+            <input type="text" id="actividad-contacto" name="contacto" class="form-control" maxlength="120" value="{{ prellenado_actividad.contacto|default:'' }}">
           </div>
           <div class="col-md-4">
             <label class="form-label">Teléfono (fono)</label>
-            <input type="tel" id="actividad-telefono" name="telefono" class="form-control" maxlength="25">
+            <input type="tel" id="actividad-telefono" name="telefono" class="form-control" maxlength="25" value="{{ prellenado_actividad.telefono|default:'' }}">
           </div>
         </div>
         <div class="row g-3 mt-1">
@@ -125,7 +156,7 @@
             <select id="actividad-junta" name="junta_vecinos_id" class="form-select">
               <option value="">No pertenece a ninguna organización</option>
               {% for org in organizaciones_activas %}
-                <option value="{{ org.id }}">{{ org.nombre }} ({{ org.territorio.nombre }})</option>
+                <option value="{{ org.id }}" {% if junta_preseleccionada_id and junta_preseleccionada_id == org.id %}selected{% endif %}>{{ org.nombre }} ({{ org.etiqueta_territorio }})</option>
               {% endfor %}
             </select>
             <small class="text-muted">Si ingresas RUT y seleccionas una organización, el vecino quedará registrado automáticamente.</small>
@@ -137,8 +168,8 @@
     <div class="card shadow-sm border-0 rounded-4 mb-4">
       <div class="card-body p-4">
         <div class="form-check form-switch mb-4">
-          <input class="form-check-input" type="checkbox" id="commitment-toggle" name="crear_compromiso" checked>
-          <label class="form-check-label fw-bold" for="commitment-toggle">Ingresar como compromiso a la agenda colectiva (Tubo de Trabajo)</label>
+          <input class="form-check-input" type="checkbox" id="commitment-toggle" name="crear_compromiso" {% if not compromiso_preseleccionado %}checked{% endif %}>
+          <label class="form-check-label fw-bold" for="commitment-toggle">Ingresar como nuevo compromiso a la agenda colectiva (Tubo de Trabajo)</label>
         </div>
 
         <div id="bloque-compromiso">
@@ -147,7 +178,7 @@
               <label class="form-label fw-bold">Delegación</label>
               <select name="territorio" class="form-select">
                 {% for del in delegaciones %}
-                  <option value="{{ del.id }}" {% if del.id == delegacion_actual_id %}selected{% endif %}>{{ del.nombre }}</option>
+                  <option value="{{ del.id }}" {% if prellenado_actividad.delegacion_id %}{% if del.id == prellenado_actividad.delegacion_id %}selected{% endif %}{% elif del.id == delegacion_actual_id %}selected{% endif %}>{{ del.nombre }}</option>
                 {% endfor %}
               </select>
             </div>
@@ -156,18 +187,18 @@
               <select name="sector_id" class="form-select">
                 <option value="">-- Opcional --</option>
                 {% for t in territorios %}
-                  <option value="{{ t.id }}">{{ t }}</option>
+                  <option value="{{ t.id }}" {% if prellenado_actividad.sector_id and prellenado_actividad.sector_id == t.id %}selected{% endif %}>{{ t }}</option>
                 {% endfor %}
               </select>
             </div>
             <div class="col-md-4">
               <label class="form-label fw-bold">Área de apoyo</label>
               <select name="area" class="form-select">
-                <option>Alumbrado público</option>
-                <option>Aseo y ornato</option>
-                <option>Tránsito</option>
-                <option>Gestión territorial</option>
-                <option>Área Social</option>
+                <option {% if prellenado_actividad.area == 'Alumbrado público' %}selected{% endif %}>Alumbrado público</option>
+                <option {% if prellenado_actividad.area == 'Aseo y ornato' %}selected{% endif %}>Aseo y ornato</option>
+                <option {% if prellenado_actividad.area == 'Tránsito' %}selected{% endif %}>Tránsito</option>
+                <option {% if prellenado_actividad.area == 'Gestión territorial' %}selected{% endif %}>Gestión territorial</option>
+                <option {% if prellenado_actividad.area == 'Área Social' %}selected{% endif %}>Área Social</option>
               </select>
             </div>
           </div>
@@ -200,16 +231,17 @@
           <input id="evidence-file" type="file" name="fotografia" class="form-control" accept=".jpg,.jpeg,.png,image/jpeg,image/png" required>
           <small class="text-muted mt-2 d-block">Formatos permitidos: JPG, PNG · Tamaño máx.: 5 MB</small>
         </div>
-        <p class="text-muted small mt-3 text-start mb-0">ⓘ El código verificador único se generará automáticamente al guardar.</p>
+        <p class="text-muted small mt-3 text-start mb-0">Nota: el código verificador único se generará automáticamente al guardar.</p>
       </div>
     </div>
 
     <div class="d-flex justify-content-end gap-2 mt-4">
-      <button type="reset" class="btn btn-light px-4">Cancelar</button>
-      <button type="submit" class="btn btn-danger px-4" style="background-color: #ad0007;" {% if actividades_hoy >= limite_diario %}disabled{% endif %}>
-        ✓ Guardar Registro
+      <button type="reset" class="btn btn-light px-4" {% if trimestre_cerrado %}disabled{% endif %}>Cancelar</button>
+      <button type="submit" class="btn btn-danger px-4" style="background-color: #ad0007;" {% if actividades_hoy >= limite_diario or trimestre_cerrado %}disabled{% endif %}>
+        Guardar Registro
       </button>
     </div>
+    </fieldset>
   </form>
 </div>
 
@@ -217,10 +249,19 @@
 document.addEventListener("DOMContentLoaded", function () {
   const toggle = document.getElementById("commitment-toggle");
   const bloque = document.getElementById("bloque-compromiso");
+  const compExistente = document.getElementById("compromiso-existente-select");
   if (toggle && bloque) {
     const sync = () => { bloque.style.display = toggle.checked ? "block" : "none"; };
     toggle.addEventListener("change", sync);
     sync();
+    if (compExistente) {
+      compExistente.addEventListener("change", function () {
+        if (this.value) {
+          toggle.checked = false;
+          sync();
+        }
+      });
+    }
   }
 
   const rutInput = document.getElementById("actividad-rut");

@@ -1,9 +1,11 @@
-<button type="button" class="commitment-card" data-commitment
+<div role="button" tabindex="0" class="commitment-card{% if c.alerta_plazo_ui == 'vencido' %} commitment-card--vencido{% elif c.alerta_plazo_ui == 'proximo' %} commitment-card--proximo{% endif %}" data-commitment
+  data-id="{{ c.id }}"
   data-code="{{ c.codigo }}"
   data-title="{{ c.titulo }}"
   data-territory="{{ c.territorio.nombre }}"
   data-sector="{% if c.sector %}{{ c.sector.nombre }}{% endif %}"
   data-responsible="{{ c.responsable.get_full_name|default:c.responsable.username }}"
+  data-responsible-id="{{ c.responsable_id }}"
   data-state="{{ c.estado }}"
   data-area="{{ c.area }}"
   data-requester="{{ c.solicitante }}"
@@ -11,32 +13,69 @@
   data-date="{{ c.fecha|date:'Y-m-d' }}"
   data-duedate="{% if c.fecha_limite %}{{ c.fecha_limite|date:'Y-m-d' }}{% else %}{{ c.fecha|date:'Y-m-d' }}{% endif %}"
   data-editable="{% if c.puede_editar_ui %}1{% else %}0{% endif %}"
+  data-comentar="{% if c.puede_comentar_ui %}1{% else %}0{% endif %}"
+  data-reasignar="{% if c.puede_reasignar_ui %}1{% else %}0{% endif %}"
   data-bloqueado="{% if c.esta_bloqueado_ui %}1{% else %}0{% endif %}"
-  data-dueno="{% if c.es_dueno_ui %}1{% else %}0{% endif %}">
+  data-dueno="{% if c.es_dueno_ui %}1{% else %}0{% endif %}"
+  data-registrar-evidencia="{% if c.puede_registrar_evidencia_ui and not trimestre_cerrado %}1{% else %}0{% endif %}"
+  data-alerta-plazo="{{ c.alerta_plazo_ui }}"
+  data-etiqueta-plazo="{{ c.etiqueta_plazo_ui }}"
+  data-autogestionada="{% if c.es_autogestionada %}1{% else %}0{% endif %}">
 
   <span class="commitment-top">
     <span class="territory">{{ c.territorio.nombre }}{% if c.sector %} · {{ c.sector.nombre }}{% endif %}</span>
-    <span class="due"><svg class="icon"><use href="#icon-clock"/></svg> {{ c.plazo|upper }}</span>
+    <span class="due">
+      <svg class="icon"><use href="#icon-clock"/></svg>
+      {% if c.fecha_limite %}{{ c.fecha_limite|date:"d/m/Y" }}{% else %}{{ c.plazo|upper }}{% endif %}
+    </span>
   </span>
 
   <strong>{{ c.codigo }} — {{ c.titulo }}</strong>
   <small>Resp: {{ c.responsable.get_full_name|default:c.responsable.username }}</small>
   <small class="d-block text-muted">Solicitante: {{ c.solicitante }}{% if c.vecino %} ({{ c.vecino.rut }}){% endif %}</small>
 
-  {% if c.esta_bloqueado_ui %}
-    <span class="badge bg-success mt-2">Bloqueado (Aprobado / Completado)</span>
-  {% elif not c.puede_editar_ui %}
-    <span class="badge bg-secondary mt-2">Solo consulta</span>
+  {% if c.es_autogestionada or c.alerta_plazo_ui or c.esta_bloqueado_ui or not c.puede_editar_ui %}
+  <div class="commitment-badges">
+    {% if c.es_autogestionada %}
+      <span class="badge bg-light text-secondary border">Autogestionada · Sin puntaje</span>
+    {% endif %}
+    {% if c.alerta_plazo_ui == 'vencido' %}
+      <span class="badge bg-danger">{{ c.etiqueta_plazo_ui }}</span>
+    {% elif c.alerta_plazo_ui == 'proximo' %}
+      <span class="badge bg-warning text-dark">{{ c.etiqueta_plazo_ui }}</span>
+    {% endif %}
+
+    {% if c.esta_bloqueado_ui %}
+      <span class="badge bg-success">Bloqueado (Aprobado / Completado)</span>
+    {% elif not c.puede_editar_ui %}
+      <span class="badge bg-secondary">Solo consulta</span>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if c.puede_registrar_evidencia_ui %}
+  <div class="mt-1 pt-1 border-top" onclick="event.stopPropagation();">
+    {% if trimestre_cerrado %}
+      <button type="button" class="btn btn-sm btn-outline-secondary w-100 py-1" style="font-size: 11px;" disabled>
+        Registrar evidencia
+      </button>
+    {% else %}
+      <a href="{% url 'principal:actividades' %}?compromiso={{ c.id }}" class="btn btn-sm btn-outline-danger w-100 py-1 fw-semibold" style="font-size: 11px;">
+        Registrar evidencia
+      </a>
+    {% endif %}
+  </div>
   {% endif %}
 
   <div class="historial-oculto" style="display: none;">
     {% for obs in c.observaciones.all %}
-      <p class="history-entry" style="margin-bottom: 8px;">
-        <span style="color: #9ca3af;">●</span>
-        {{ obs.autor.get_full_name|default:obs.autor.username }} ({{ obs.fecha|date:"d/m/Y, H:i" }}) - {{ obs.texto }}
+      <p class="history-entry{% if obs.texto|slice:':17' == 'Cambio de estado:' %} history-entry--estado{% endif %}" style="margin-bottom: 8px;">
+        <span style="color: {% if obs.texto|slice:':17' == 'Cambio de estado:' %}#ad0007{% else %}#9ca3af{% endif %};">●</span>
+        <strong>{{ obs.autor.get_full_name|default:obs.autor.username }}</strong>
+        <span class="text-muted">({{ obs.fecha|date:"d/m/Y, H:i" }})</span> — {{ obs.texto }}
       </p>
     {% empty %}
-      <p class="history-entry">Sin observaciones registradas en esta etapa.</p>
+      <p class="history-entry">Sin observaciones ni cambios de estado registrados.</p>
     {% endfor %}
   </div>
-</button>
+</div>

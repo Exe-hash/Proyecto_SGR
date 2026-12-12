@@ -8,6 +8,11 @@
       <h1 class="mb-1">Administración del Sistema</h1>
       <p class="text-muted mb-0">Gestión centralizada de usuarios, roles, cargos, metas, catálogos y trimestres</p>
     </div>
+    <div class="col-md-4 text-md-end mt-2 mt-md-0">
+      <a href="{% url 'principal:auditoria_lista' %}" class="btn btn-sm btn-outline-dark fw-bold">
+        Auditoría de Cambios ({{ total_auditoria }})
+      </a>
+    </div>
   </div>
 
   <ul class="nav nav-tabs mb-4" id="adminTabs" role="tablist">
@@ -233,24 +238,43 @@
                 <td class="ps-4 fw-bold">{{ t.codigo }}</td>
                 <td>{{ t.nombre }}</td>
                 <td>{{ t.fecha_inicio|date:"d/m/Y" }} — {{ t.fecha_termino|date:"d/m/Y" }}</td>
-                <td>{{ t.dias_computables }} días</td>
+                <td>
+                  {{ t.dias_computables }} días conf.
+                  <div class="text-muted">{{ t.dias_habiles_calculados }} hábiles en rango</div>
+                </td>
                 <td>{{ t.tope_maximo_porcentaje }}%</td>
                 <td>
                   {% if t.cerrado %}
                     <span class="badge bg-secondary">Cerrado</span>
                   {% else %}
                     <span class="badge bg-success">Abierto</span>
+                    {% if t.total_pendientes_cierre %}
+                      <div class="text-warning-emphasis small mt-1">{{ t.total_pendientes_cierre }} pendiente(s)</div>
+                    {% endif %}
                   {% endif %}
                 </td>
                 <td class="text-end pe-4 text-nowrap">
                   <div class="d-inline-flex gap-1">
                     <a href="{% url 'principal:catalogo_editar' 'trimestres' t.id %}" class="btn btn-sm btn-outline-primary">Editar</a>
+                    {% if t.cerrado %}
                     <form method="post" action="{% url 'principal:catalogo_accion' 'trimestres' t.id %}" class="m-0">
                       {% csrf_token %}
-                      <button type="submit" class="btn btn-sm {% if t.cerrado %}btn-outline-success{% else %}btn-outline-warning{% endif %}">
-                        {% if t.cerrado %}Reabrir{% else %}Cerrar{% endif %}
-                      </button>
+                      <button type="submit" class="btn btn-sm btn-outline-success">Reabrir</button>
                     </form>
+                    {% else %}
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-outline-warning"
+                      data-bs-toggle="modal"
+                      data-bs-target="#modalConfirmarCierreTrimestre"
+                      data-action-url="{% url 'principal:catalogo_accion' 'trimestres' t.id %}"
+                      data-trim-codigo="{{ t.codigo }}"
+                      data-trim-nombre="{{ t.nombre }}"
+                      data-pendientes-total="{{ t.total_pendientes_cierre }}"
+                      data-pendientes-evidencias="{{ t.evidencias_pendientes }}"
+                      data-pendientes-gestiones="{{ t.gestiones_pendientes }}"
+                    >Cerrar</button>
+                    {% endif %}
                   </div>
                 </td>
               </tr>
@@ -265,4 +289,6 @@
 
   </div>
 </div>
+
+{% include "principal/partials/modal_cierre_trimestre.html" %}
 {% endblock %}

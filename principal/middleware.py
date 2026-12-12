@@ -22,6 +22,7 @@ class ForzarCambioClaveMiddleware:
                 if (
                     request.path not in rutas_permitidas
                     and not request.path.startswith(static_url)
+                    and not request.path.startswith("/api/")
                 ):
                     return redirect("principal:cambiar_password_inicial")
 

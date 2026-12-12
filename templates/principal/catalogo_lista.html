@@ -5,8 +5,8 @@
 <div class="container-fluid px-0">
   <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-4">
     <div>
-      <a href="{% url 'principal:administracion' %}?tab={{ tab_volver }}" class="text-decoration-none small text-muted">
-        ← Volver a Administración
+      <a href="{{ volver_url }}" class="text-decoration-none small text-muted">
+        ← {{ volver_label }}
       </a>
       <h1 class="mb-1 h2 fw-bold mt-1">{{ titulo }}</h1>
       <p class="text-muted small mb-0">Total de registros: <strong>{{ filas|length }}</strong></p>
@@ -40,7 +40,7 @@
               <div class="d-inline-flex gap-1">
                 <a href="{% url 'principal:catalogo_editar' slug fila.pk %}" class="btn btn-sm btn-outline-primary">Editar</a>
                 <form method="post" action="{% url 'principal:catalogo_accion' slug fila.pk %}" class="m-0"
-                  {% if fila.es_borrado %}onsubmit="return confirm('¿Seguro que deseas eliminar este registro?');"{% endif %}>
+                  {% if fila.confirm_msg %}onsubmit="return confirm('{{ fila.confirm_msg|escapejs }}');"{% endif %}>
                   {% csrf_token %}
                   <button type="submit" class="btn btn-sm {{ fila.accion_clase }}">{{ fila.accion_label }}</button>
                 </form>

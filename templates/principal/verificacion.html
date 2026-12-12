@@ -8,6 +8,8 @@
     <p class="text-muted mb-0">Dictamina registros como Aprobada, Rechazada o Solicitud de más antecedentes. Un registro aprobado no admite cambios.</p>
   </div>
 
+  {% include "principal/partials/banner_trimestre_cerrado.html" %}
+
   <div class="row g-4">
     <div class="col-lg-5">
       <div class="card shadow-sm border-0 rounded-4 h-100">
@@ -93,19 +95,18 @@
             <div id="review-warning" class="alert alert-warning py-2 small d-none mb-3"></div>
 
             <div id="evidence-image-container" class="bg-light border rounded-3 d-flex flex-column align-items-center justify-content-center text-muted mb-4 overflow-hidden" style="min-height: 260px; max-height: 360px;">
-              <span class="fs-1 mb-2">📸</span>
-              <span>Vista previa del archivo de respaldo</span>
+              <span class="fw-semibold mb-1">Vista previa del archivo de respaldo</span>
               <small>Se cargará al seleccionar un registro.</small>
             </div>
 
             <div class="mt-auto">
               <label class="form-label fw-bold">Observación de verificación</label>
-              <textarea id="review-comment" name="observacion" class="form-control mb-4" rows="3" placeholder="Obligatoria para rechazar o solicitar más antecedentes..."></textarea>
+              <textarea id="review-comment" name="observacion" class="form-control mb-4" rows="3" placeholder="Obligatoria para rechazar o solicitar más antecedentes..." {% if trimestre_cerrado %}disabled{% endif %}></textarea>
 
               <div class="d-flex justify-content-end gap-2 flex-wrap">
-                <button type="button" class="btn btn-danger px-3" onclick="enviarRevision('Rechazada')">Rechazar</button>
-                <button type="button" class="btn btn-warning px-3" onclick="enviarRevision('Solicitud de más antecedentes')">Solicitar más antecedentes</button>
-                <button type="button" class="btn btn-success px-4" onclick="enviarRevision('Aprobada')">Aprobar</button>
+                <button type="button" class="btn btn-danger px-3" onclick="enviarRevision('Rechazada')" {% if trimestre_cerrado %}disabled{% endif %}>Rechazar</button>
+                <button type="button" class="btn btn-warning px-3" onclick="enviarRevision('Solicitud de más antecedentes')" {% if trimestre_cerrado %}disabled{% endif %}>Solicitar más antecedentes</button>
+                <button type="button" class="btn btn-success px-4" onclick="enviarRevision('Aprobada')" {% if trimestre_cerrado %}disabled{% endif %}>Aprobar</button>
               </div>
             </div>
           </form>
@@ -156,7 +157,7 @@ document.addEventListener("DOMContentLoaded", function () {
         imgContainer.innerHTML = `<a href="${btn.dataset.archivo}" target="_blank" class="btn btn-outline-primary">Abrir documento adjunto</a>`;
       }
     } else {
-      imgContainer.innerHTML = `<span class="fs-1 mb-2">📄</span><span>Sin archivo adjunto</span>`;
+      imgContainer.innerHTML = `<span class="text-muted">Sin archivo adjunto</span>`;
     }
   }
 
@@ -189,6 +190,9 @@ document.addEventListener("DOMContentLoaded", function () {
 });
 
 function enviarRevision(estado) {
+  {% if trimestre_cerrado %}
+  return;
+  {% endif %}
   const id = document.getElementById("hidden-review-id").value;
   if (!id) {
     alert("Selecciona un registro primero.");

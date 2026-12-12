@@ -975,7 +975,8 @@ textarea:focus-visible {
     display: flex;
     flex-direction: column;
     gap: 10px;
-    min-height: 115px
+    min-height: 115px;
+    cursor: pointer
 }
 
 .commitment-card:hover {
@@ -1822,4 +1823,148 @@ textarea:focus-visible {
   background: #ffffff;
   color: #9e0b0f;
   border-color: #ffffff;
+}
+
+/* =========================================================
+   BLOQUE 1: Grilla uniforme /panel/ y alertas en el Tubo
+   ========================================================= */
+.panel-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.5rem;
+  align-items: stretch;
+  margin-bottom: 1.5rem;
+}
+
+.panel-card {
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel-chart-wrap {
+  position: relative;
+  width: 100%;
+  height: 240px;
+  flex: 1 1 auto;
+}
+
+@media (max-width: 991.98px) {
+  .panel-cards-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.commitment-card--vencido {
+  border-left: 5px solid #dc3545;
+  border-top: 1px solid #f5c2c7;
+  border-right: 1px solid #f5c2c7;
+  border-bottom: 1px solid #f5c2c7;
+  background: #fff5f5;
+}
+
+.commitment-card--proximo {
+  border-left: 5px solid #f59e0b;
+  border-top: 1px solid #ffecb5;
+  border-right: 1px solid #ffecb5;
+  border-bottom: 1px solid #ffecb5;
+  background: #fffbeb;
+}
+
+.commitment-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.history-entry--estado {
+  background: #f8fafc;
+  border-left: 3px solid #ad0007;
+  padding: 6px 8px;
+  border-radius: 4px;
+}
+
+/* =========================================================
+   Grilla KPI uniforme en /equipo/
+   ========================================================= */
+.equipo-kpi-card {
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 1.25rem 1.35rem;
+  border: 0;
+  border-radius: 1rem;
+  background: #fff;
+  box-shadow: 0 0.125rem 0.25rem rgba(0, 0, 0, 0.075);
+}
+
+.equipo-kpi-title {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: #6c757d;
+  margin: 0 0 0.75rem 0;
+  line-height: 1.25;
+}
+
+.equipo-kpi-value {
+  font-size: 2.15rem;
+  font-weight: 800;
+  line-height: 1.05;
+  margin: 0;
+  display: block;
+}
+
+.equipo-kpi-sub {
+  font-size: 0.82rem;
+  color: #6c757d;
+  margin-top: 0.35rem;
+  display: block;
+  line-height: 1.25;
+}
+
+.equipo-kpi-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  align-items: end;
+}
+
+.sidebar-badge {
+  margin-left: auto;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.sidebar-badge--danger {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.nav-link.active .sidebar-badge {
+  background: #ad0007;
+  color: #ffffff;
+}
+
+.nav-link.active .sidebar-badge--danger {
+  background: #dc3545;
+  color: #ffffff;
+}
+
+.help-hint {
+  border-bottom: 1px dotted #94a3b8;
+  cursor: help;
 }

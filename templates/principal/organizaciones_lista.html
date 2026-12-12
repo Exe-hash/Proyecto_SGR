@@ -29,6 +29,7 @@
         <label class="form-label small fw-bold mb-1">Territorio</label>
         <select name="territorio_id" class="form-select form-select-sm">
           <option value="">Todos los territorios</option>
+          <option value="comunal" {% if filtro_territorio == "comunal" %}selected{% endif %}>Alcance comunal (sin territorio)</option>
           {% for t in territorios_filtro %}
             <option value="{{ t.id }}" {% if filtro_territorio == t.id|stringformat:"s" %}selected{% endif %}>
               {{ t.nombre }} ({{ t.delegacion.nombre }})
@@ -85,8 +86,13 @@
             </td>
             <td><span class="badge bg-light text-dark border">{{ org.nombre_tipo }}</span></td>
             <td>
-              <strong>{{ org.territorio.nombre }}</strong><br>
-              <span class="text-muted">{{ org.territorio.delegacion.nombre }}</span>
+              {% if org.territorio %}
+                <strong>{{ org.territorio.nombre }}</strong><br>
+                <span class="text-muted">{{ org.territorio.delegacion.nombre }}</span>
+              {% else %}
+                <span class="badge bg-info text-dark">Alcance comunal</span><br>
+                <span class="text-muted">Sin territorio específico</span>
+              {% endif %}
             </td>
             <td class="text-nowrap">
               <div><strong>P.J.:</strong> {{ org.personalidad_juridica|default:"-" }}</div>
@@ -112,6 +118,7 @@
               {% endif %}
             </td>
             <td class="text-end pe-3 text-nowrap">
+              {% if org.puede_modificar_ui %}
               <div class="d-inline-flex gap-1">
                 <a href="{% url 'principal:organizacion_directiva' org.id %}" class="btn btn-sm btn-outline-dark">Directiva</a>
                 <a href="{% url 'principal:organizacion_editar' org.id %}" class="btn btn-sm btn-outline-primary">Editar</a>
@@ -122,6 +129,9 @@
                   </button>
                 </form>
               </div>
+              {% else %}
+                <span class="badge bg-light text-muted border">Solo consulta (Admin)</span>
+              {% endif %}
             </td>
           </tr>
           {% empty %}

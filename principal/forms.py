@@ -18,7 +18,12 @@ from .models import (
     Trimestre,
     Vecino,
 )
-from .reglas import normalizar_rut
+from django.core.exceptions import ValidationError
+
+from .reglas import normalizar_rut, validar_trimestre_abierto
+
+ROLES_BASE_SISTEMA = {"Funcionario", "Delegado", "Coordinador", "Administrador"}
+
 
 class UsuarioCRUDForm(forms.ModelForm):
     password = forms.CharField(
@@ -34,8 +39,8 @@ class UsuarioCRUDForm(forms.ModelForm):
 
     grupo = forms.ModelChoiceField(
         queryset=Group.objects.filter(
-            name__in=["Funcionario", "Supervisor", "Administrador"]
-        ),
+            name__in=ROLES_BASE_SISTEMA
+        ).order_by("name"),
         required=True,
         label="Perfil de Sistema (Rol)",
         widget=forms.Select(attrs={"class": "form-select"}),
@@ -241,8 +246,12 @@ class JuntaVecinosForm(forms.ModelForm):
         territorios = Territorio.objects.filter(activo=True).select_related("delegacion").order_by("delegacion__nombre", "nombre")
         if delegacion_restringida is not None:
             territorios = territorios.filter(delegacion=delegacion_restringida)
+            self.fields["territorio"].required = True
+            self.fields["territorio"].empty_label = "-- Seleccione territorio --"
+        else:
+            self.fields["territorio"].required = False
+            self.fields["territorio"].empty_label = "-- Alcance comunal (sin territorio específico) --"
         self.fields["territorio"].queryset = territorios
-        self.fields["territorio"].empty_label = "-- Seleccione territorio --"
 
     def clean(self):
         cleaned = super().clean()
@@ -251,14 +260,23 @@ class JuntaVecinosForm(forms.ModelForm):
         f_const = cleaned.get("fecha_constitucion")
         f_insc = cleaned.get("fecha_inscripcion_registro")
 
-        if nombre and territorio:
-            duplicado = (
-                JuntaVecinos.objects.filter(territorio=territorio, nombre__iexact=nombre)
-                .exclude(pk=self.instance.pk)
-                .exists()
-            )
-            if duplicado:
-                self.add_error("nombre", "Ya existe una organización con ese nombre en este territorio.")
+        if nombre:
+            if territorio:
+                duplicado = (
+                    JuntaVecinos.objects.filter(territorio=territorio, nombre__iexact=nombre)
+                    .exclude(pk=self.instance.pk)
+                    .exists()
+                )
+                if duplicado:
+                    self.add_error("nombre", "Ya existe una organización con ese nombre en este territorio.")
+            else:
+                duplicado_comunal = (
+                    JuntaVecinos.objects.filter(territorio__isnull=True, nombre__iexact=nombre)
+                    .exclude(pk=self.instance.pk)
+                    .exists()
+                )
+                if duplicado_comunal:
+                    self.add_error("nombre", "Ya existe una organización de alcance comunal con ese nombre.")
 
         if f_const and f_insc and f_insc < f_const:
             self.add_error(
@@ -519,6 +537,24 @@ class AsignacionMetaForm(forms.ModelForm):
         catalogo_meta = cleaned.get("catalogo_meta")
         ponderacion = cleaned.get("ponderacion") or 0
 
+        if self.instance.pk and self.instance.trimestre_id:
+            try:
+                validar_trimestre_abierto(
+                    trimestre=self.instance.trimestre,
+                    contexto="la edición de metas",
+                )
+            except ValidationError as exc:
+                self.add_error("trimestre", " ".join(exc.messages))
+
+        if trimestre:
+            try:
+                validar_trimestre_abierto(
+                    trimestre=trimestre,
+                    contexto="la asignación de metas",
+                )
+            except ValidationError as exc:
+                self.add_error("trimestre", " ".join(exc.messages))
+
         if funcionario and trimestre and catalogo_meta:
             duplicado = (
                 AsignacionMeta.objects.filter(
@@ -547,16 +583,13 @@ class AsignacionMetaForm(forms.ModelForm):
                 )
         return cleaned
 
-ROLES_BASE_SISTEMA = {"Funcionario", "Supervisor", "Administrador"}
-
-
 class RolForm(forms.ModelForm):
     class Meta:
         model = Group
         fields = ["name"]
         labels = {"name": "Nombre del rol"}
         widgets = {
-            "name": forms.TextInput(attrs={"class": "form-control", "placeholder": "Ej: Auditor / Delegado"}),
+            "name": forms.TextInput(attrs={"class": "form-control", "placeholder": "Ej: Auditor / Apoyo Técnico"}),
         }
 
     def clean_name(self):

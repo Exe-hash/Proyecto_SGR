@@ -163,6 +163,8 @@ class JuntaVecinos(models.Model):
     territorio = models.ForeignKey(
         Territorio,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="organizaciones",
         verbose_name="Territorio / Delegación",
     )
@@ -209,8 +211,12 @@ class JuntaVecinos(models.Model):
     def nombre_tipo(self):
         return self.tipo.nombre if self.tipo else self.tipo_organizacion
 
+    @property
+    def etiqueta_territorio(self):
+        return self.territorio.nombre if self.territorio else "Alcance comunal"
+
     def __str__(self):
-        return f"{self.nombre} ({self.territorio.nombre})"
+        return f"{self.nombre} ({self.etiqueta_territorio})"
 
 class Dirigencia(models.Model):
     CARGO_DIRIGENCIA_CHOICES = [
@@ -456,7 +462,11 @@ class Ausencia(models.Model):
         on_delete=models.PROTECT,
         related_name="ausencias",
     )
-    tipo_ausencia = models.CharField(max_length=30, choices=TIPO_AUSENCIA_CHOICES)
+    tipo_ausencia = models.CharField(
+        max_length=30,
+        choices=TIPO_AUSENCIA_CHOICES,
+        default="Día Libre",
+    )
     fecha_inicio = models.DateField()
     fecha_termino = models.DateField()
     dias_descontados = models.PositiveSmallIntegerField(default=1)
@@ -603,6 +613,13 @@ class Compromiso(models.Model):
     def __str__(self):
         return f"{self.codigo} - {self.titulo}"
 
+    @property
+    def es_autogestionada(self):
+        return (
+            (self.area or "").strip() == "Tarea autogestionada"
+            or (self.codigo or "").strip().upper().startswith("AUTO-")
+        )
+
 
 class Meta(models.Model):
     """Modelo vigente de metas por cargo (se mantiene para compatibilidad gradual)."""
@@ -734,6 +751,8 @@ class Evidencia(models.Model):
         if self.estado != "Aprobada":
             return 0
         if self.es_usuario_delegado:
+            return 0
+        if self.compromiso_vinculado and self.compromiso_vinculado.es_autogestionada:
             return 0
         if self.subtipo_atencion and self.subtipo_atencion.es_coordinacion:
             return 0
@@ -892,6 +911,8 @@ class GestionSocial(models.Model):
         """Suma 1 punto si está aprobada, no es coordinación preparatoria y tiene nombre y teléfono."""
         if self.validacion not in ("Aprobado", "Aprobada"):
             return 0
+        if self.compromiso_derivado and self.compromiso_derivado.es_autogestionada:
+            return 0
         if self.subtipo_atencion and self.subtipo_atencion.es_coordinacion:
             return 0
         if not ((self.caso.usuario_nombre or "").strip() and (self.caso.telefono or "").strip()):
@@ -1007,3 +1028,41 @@ class CartaOficinaPartes(models.Model):
     def __str__(self):
         num = f"N° {self.numero_carta}" if self.numero_carta else self.codigo
         return f"{num} - {self.remitente}"
+
+
+# =====================================================================
+# 7. AUDITORÍA DE CAMBIOS (HU-30, RF-036, CA-09)
+# =====================================================================
+
+class RegistroAuditoria(models.Model):
+    """Bitácora inmutable de solo lectura para operaciones críticas del SGR."""
+
+    usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="registros_auditoria",
+        verbose_name="Usuario actor",
+    )
+    fecha = models.DateTimeField(auto_now_add=True, db_index=True, verbose_name="Fecha y hora")
+    accion = models.CharField(max_length=50, db_index=True, verbose_name="Acción")
+    entidad = models.CharField(max_length=60, db_index=True, verbose_name="Entidad")
+    objeto_id = models.CharField(max_length=64, blank=True, default="", db_index=True, verbose_name="ID / Código")
+    valor_anterior = models.TextField(blank=True, default="", verbose_name="Valor anterior")
+    valor_nuevo = models.TextField(blank=True, default="", verbose_name="Valor nuevo")
+    observacion = models.TextField(blank=True, default="", verbose_name="Observación")
+
+    class Meta:
+        verbose_name = "registro de auditoría"
+        verbose_name_plural = "registros de auditoría"
+        ordering = ["-fecha", "-id"]
+        indexes = [
+            models.Index(fields=["entidad", "fecha"], name="idx_aud_entidad_fecha"),
+            models.Index(fields=["accion", "fecha"], name="idx_aud_accion_fecha"),
+            models.Index(fields=["usuario", "fecha"], name="idx_aud_usuario_fecha"),
+        ]
+
+    def __str__(self):
+        actor = self.usuario.get_username() if self.usuario else "Sistema"
+        return f"[{self.accion}] {self.entidad}#{self.objeto_id or '-'} por {actor}"

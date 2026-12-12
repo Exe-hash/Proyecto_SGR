@@ -71,7 +71,25 @@
     </div>
 
     <nav class="sidebar-nav">
-      {% if puede_registrar_actividades or puede_administrar %}
+      {% if puede_ver_coordinacion or puede_administrar %}
+      <a href="{% url 'principal:coordinacion' %}" class="nav-link {% if pagina == 'coordinacion' %}active{% endif %}">
+        <svg class="icon" aria-hidden="true"><use href="#icon-file"></use></svg>
+        Coordinación
+      </a>
+      {% if puede_administrar %}
+      <a href="{% url 'principal:administracion' %}" class="nav-link {% if pagina == 'administracion' %}active{% endif %}">
+        <svg class="icon" aria-hidden="true"><use href="#icon-settings"></use></svg>
+        Administración
+      </a>
+      <a href="{% url 'principal:auditoria_lista' %}" class="nav-link {% if pagina == 'auditoria' %}active{% endif %}">
+        <svg class="icon" aria-hidden="true"><use href="#icon-clock"></use></svg>
+        Auditoría
+      </a>
+      {% endif %}
+      <hr style="border: 0; border-top: 1px solid rgba(255,255,255,0.2); margin: 0.75rem 0;">
+      {% endif %}
+
+      {% if puede_ver_panel %}
       <a href="{% url 'principal:panel' %}" class="nav-link {% if pagina == 'panel' %}active{% endif %}">
         <svg class="icon" aria-hidden="true"><use href="#icon-home"></use></svg>
         Mi Panel
@@ -95,7 +113,10 @@
       {% if puede_ver_agenda %}
       <a href="{% url 'principal:agenda' %}" class="nav-link {% if pagina == 'agenda' %}active{% endif %}">
         <svg class="icon" aria-hidden="true"><use href="#icon-calendar"></use></svg>
-        Agenda Colectiva
+        <span>Agenda Colectiva</span>
+        {% if badge_agenda_vencidos > 0 %}
+        <span class="sidebar-badge sidebar-badge--danger" title="{{ badge_agenda_vencidos }} compromiso(s) abierto(s) vencido(s)">{{ badge_agenda_vencidos }}</span>
+        {% endif %}
       </a>
       {% endif %}
 
@@ -113,12 +134,14 @@
       </a>
       {% endif %}
 
-      {% if puede_ver_equipo or puede_administrar %}
+      {% if puede_ver_equipo or puede_ver_coordinacion or puede_administrar %}
       <a href="{% url 'principal:equipo' %}" class="nav-link {% if pagina == 'equipo' %}active{% endif %}">
         <svg class="icon" aria-hidden="true"><use href="#icon-user"></use></svg>
         Resumen de Equipo
       </a>
+      {% endif %}
 
+      {% if puede_ver_equipo or puede_administrar %}
       <a href="{% url 'principal:asignar_tareas' %}" class="nav-link {% if pagina == 'asignar_tareas' %}active{% endif %}">
         <svg class="icon" aria-hidden="true"><use href="#icon-edit"></use></svg>
         Asignar Tareas
@@ -128,15 +151,10 @@
       {% if puede_verificar_evidencias %}
       <a href="{% url 'principal:verificacion' %}" class="nav-link {% if pagina == 'verificacion' %}active{% endif %}">
         <svg class="icon" aria-hidden="true"><use href="#icon-check"></use></svg>
-        Verificación
-      </a>
-      {% endif %}
-
-      {% if puede_administrar %}
-      <hr style="border: 0; border-top: 1px solid rgba(255,255,255,0.2); margin: 0.75rem 0;">
-      <a href="{% url 'principal:administracion' %}" class="nav-link {% if pagina == 'administracion' %}active{% endif %}">
-        <svg class="icon" aria-hidden="true"><use href="#icon-settings"></use></svg>
-        Administración
+        <span>Verificación</span>
+        {% if badge_verificacion_pendientes > 0 %}
+        <span class="sidebar-badge" title="{{ badge_verificacion_pendientes }} registro(s) pendiente(s) de verificación">{{ badge_verificacion_pendientes }}</span>
+        {% endif %}
       </a>
       {% endif %}
 

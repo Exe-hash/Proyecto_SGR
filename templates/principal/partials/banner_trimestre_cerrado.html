@@ -1,0 +1,11 @@
+{% if trimestre_cerrado %}
+<div class="alert alert-secondary border border-secondary-subtle rounded-4 shadow-sm d-flex align-items-center justify-content-between flex-wrap gap-2 mb-4" role="alert">
+  <div>
+    <strong>Trimestre cerrado — modo solo lectura</strong>
+    <span class="text-muted ms-2">
+      El período {% if trimestre_seleccionado %}{{ trimestre_seleccionado.nombre }} ({{ trimestre_seleccionado.codigo }}){% else %}{{ periodo_activo.etiqueta }}{% endif %} está cerrado. No se permiten creaciones, ediciones, verificaciones ni ajustes.
+    </span>
+  </div>
+  <span class="badge bg-secondary">Solo lectura</span>
+</div>
+{% endif %}

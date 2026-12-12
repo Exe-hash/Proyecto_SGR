@@ -2,7 +2,7 @@
 {% block title %}Asignación de tareas | SGR{% endblock %}
 
 {% comment %}
-Pantalla exclusiva del Supervisor / Delegado para asignar y monitorear tareas.
+Pantalla exclusiva del Delegado para asignar y monitorear tareas.
 Variables que debe entregar la vista (pendiente de implementar en views.py):
     - resumen: dict con pendientes, en_proceso, completadas, vencidas
     - funcionarios: lista con id, nombre, cargo
@@ -166,7 +166,10 @@ Variables que debe entregar la vista (pendiente de implementar en views.py):
             <td class="ps-4 fw-semibold text-nowrap">{{ tarea.codigo }}</td>
             <td style="min-width: 220px;">
             <strong class="d-block">{{ tarea.titulo }}</strong>
-            <small class="text-muted">{{ tarea.descripcion|truncatechars:80 }}</small>
+            {% if tarea.es_autogestionada %}
+            <span class="badge bg-light text-secondary border my-1">Autogestionada · Sin puntaje</span>
+            {% endif %}
+            <small class="text-muted d-block">{{ tarea.descripcion|truncatechars:80 }}</small>
             </td>
             <td>{{ tarea.funcionario }}</td>
             <td>{{ tarea.territorio|default:"—" }}</td>

@@ -1,8 +1,14 @@
 from django.contrib import messages
 from django.contrib.auth.models import Group
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models.deletion import ProtectedError
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect
+from django.urls import reverse
+
+from .auditoria import registrar_auditoria
+from .metricas import contar_dias_habiles
+from .reglas import validar_trimestre_abierto
 
 from .forms import (
     ROLES_BASE_SISTEMA,
@@ -30,7 +36,9 @@ from .models import (
     Trimestre,
     Vecino,
 )
-from .views import renderizar, requiere_roles
+from .views import _contar_pendientes_trimestre, renderizar, requiere_roles, usuario_tiene_rol
+
+CATALOGOS_COORDINACION = {"trimestres", "catalogo-metas", "asignaciones-meta"}
 
 def _bool_txt(val, si="Sí", no="No"):
     return si if val else no
@@ -150,12 +158,12 @@ CATALOGOS_CONFIG = {
         "model": Trimestre,
         "form": TrimestreForm,
         "select_related": (),
-        "columnas": ["Código", "Nombre", "Rango Fechas", "Días / Tope", "Estado"],
+        "columnas": ["Código", "Nombre", "Rango Fechas", "Días Computables / Tope", "Estado"],
         "fila": lambda o: [
             o.codigo,
             o.nombre,
             f"{o.fecha_inicio.strftime('%d/%m/%Y')} — {o.fecha_termino.strftime('%d/%m/%Y')}",
-            f"{o.dias_computables} días · máx {o.tope_maximo_porcentaje}%",
+            f"{o.dias_computables} conf. ({contar_dias_habiles(o.fecha_inicio, o.fecha_termino)} hábiles) · máx {o.tope_maximo_porcentaje}%",
             _bool_txt(o.cerrado, "Cerrado", "Abierto"),
         ],
         "toggle_field": "cerrado",
@@ -219,9 +227,36 @@ def _get_cfg(slug: str) -> dict:
     return cfg
 
 
-@requiere_roles("Administrador")
+def _verificar_permiso_catalogo(user, slug: str) -> None:
+    """Administrador accede a todos los catálogos; Coordinador solo a Metas y Períodos."""
+    es_admin = user.is_superuser or usuario_tiene_rol(user, "Administrador")
+    if es_admin:
+        return
+    if slug in CATALOGOS_COORDINACION and usuario_tiene_rol(user, "Coordinador"):
+        return
+    raise PermissionDenied("No tienes permisos para administrar este catálogo.")
+
+
+def _contexto_retorno_catalogo(user, slug: str, cfg: dict) -> dict:
+    es_admin = user.is_superuser or usuario_tiene_rol(user, "Administrador")
+    if not es_admin and usuario_tiene_rol(user, "Coordinador"):
+        tab = "periodos" if slug == "trimestres" else "metas"
+        return {
+            "pagina": "coordinacion",
+            "volver_url": f"{reverse('principal:coordinacion')}?tab={tab}",
+            "volver_label": "Volver a Coordinación",
+        }
+    return {
+        "pagina": "administracion",
+        "volver_url": f"{reverse('principal:administracion')}?tab={cfg['tab_volver']}",
+        "volver_label": "Volver a Administración",
+    }
+
+
+@requiere_roles("Coordinador", "Administrador")
 def catalogo_lista(request, slug):
     cfg = _get_cfg(slug)
+    _verificar_permiso_catalogo(request.user, slug)
     qs = cfg["model"].objects.all()
     if cfg["select_related"]:
         qs = qs.select_related(*cfg["select_related"])
@@ -245,19 +280,39 @@ def catalogo_lista(request, slug):
             accion_clase = "btn-outline-danger"
             es_borrado = True
 
+        confirm_msg = ""
+        if slug == "trimestres" and not obj.cerrado:
+            ev_p, soc_p = _contar_pendientes_trimestre(obj)
+            total_p = ev_p + soc_p
+            if total_p > 0:
+                confirm_msg = (
+                    f"El trimestre {obj.codigo} tiene {total_p} registro(s) en estado Pendiente "
+                    f"({ev_p} evidencia(s) y {soc_p} gestión(es) social(es)). "
+                    "¿Deseas cerrarlo de todas formas?"
+                )
+            else:
+                confirm_msg = (
+                    f"El trimestre {obj.codigo} no tiene registros en estado Pendiente (0). "
+                    "¿Confirmas su cierre en modo solo lectura?"
+                )
+        elif es_borrado:
+            confirm_msg = "¿Seguro que deseas eliminar este registro?"
+
         filas.append({
             "pk": obj.pk,
             "valores": cfg["fila"](obj),
             "accion_label": accion_label,
             "accion_clase": accion_clase,
             "es_borrado": es_borrado,
+            "confirm_msg": confirm_msg,
         })
 
+    ctx_ret = _contexto_retorno_catalogo(request.user, slug, cfg)
     return renderizar(
         request,
         "principal/catalogo_lista.html",
         {
-            "pagina": "administracion",
+            **ctx_ret,
             "slug": slug,
             "titulo": cfg["titulo"],
             "singular": cfg["singular"],
@@ -268,25 +323,82 @@ def catalogo_lista(request, slug):
     )
 
 
-@requiere_roles("Administrador")
+CATALOGOS_AUDITADOS = {
+    "trimestres": "Trimestre",
+    "catalogo-metas": "CatalogoMeta",
+    "asignaciones-meta": "AsignacionMeta",
+    "roles": "Rol",
+}
+
+
+def _snapshot_catalogo(slug: str, obj) -> dict:
+    if slug == "trimestres":
+        return {
+            "codigo": obj.codigo,
+            "nombre": obj.nombre,
+            "fecha_inicio": obj.fecha_inicio.isoformat(),
+            "fecha_termino": obj.fecha_termino.isoformat(),
+            "dias_computables": obj.dias_computables,
+            "tope_maximo_porcentaje": obj.tope_maximo_porcentaje,
+            "cerrado": obj.cerrado,
+        }
+    if slug == "catalogo-metas":
+        return {
+            "codigo": obj.codigo,
+            "nombre": obj.nombre,
+            "cargo_sugerido": obj.cargo_sugerido.nombre if obj.cargo_sugerido else None,
+            "es_porcentual": obj.es_porcentual,
+            "activa": obj.activa,
+        }
+    if slug == "asignaciones-meta":
+        return {
+            "trimestre": obj.trimestre.codigo,
+            "funcionario": obj.funcionario.username,
+            "catalogo_meta": obj.catalogo_meta.codigo,
+            "cantidad_exigida": obj.cantidad_exigida,
+            "ponderacion": obj.ponderacion,
+            "tope_cumplimiento": obj.tope_cumplimiento,
+        }
+    if slug == "roles":
+        return {"name": obj.name}
+    return {"valor": str(obj)}
+
+
+@requiere_roles("Coordinador", "Administrador")
 def catalogo_crear(request, slug):
     cfg = _get_cfg(slug)
+    _verificar_permiso_catalogo(request.user, slug)
     FormClass = cfg["form"]
 
     if request.method == "POST":
         form = FormClass(request.POST)
         if form.is_valid():
             obj = form.save()
+            if slug in CATALOGOS_AUDITADOS:
+                accion_aud = (
+                    "APERTURA_TRIMESTRE"
+                    if (slug == "trimestres" and not obj.cerrado)
+                    else ("CIERRE_TRIMESTRE" if slug == "trimestres" else ("CREACION_ROL" if slug == "roles" else "CREACION"))
+                )
+                registrar_auditoria(
+                    usuario=request.user,
+                    accion=accion_aud,
+                    entidad=CATALOGOS_AUDITADOS[slug],
+                    objeto_id=getattr(obj, "codigo", None) or obj.pk,
+                    valor_nuevo=_snapshot_catalogo(slug, obj),
+                    observacion=f"Creación de {cfg['singular']}: {obj}",
+                )
             messages.success(request, f"{cfg['singular']} '{obj}' creado correctamente.")
             return redirect("principal:catalogo_lista", slug=slug)
     else:
         form = FormClass()
 
+    ctx_ret = _contexto_retorno_catalogo(request.user, slug, cfg)
     return renderizar(
         request,
         "principal/catalogo_form.html",
         {
-            "pagina": "administracion",
+            **ctx_ret,
             "slug": slug,
             "titulo": f"Nuevo/a {cfg['singular']}",
             "subtitulo": cfg["titulo"],
@@ -296,26 +408,46 @@ def catalogo_crear(request, slug):
     )
 
 
-@requiere_roles("Administrador")
+@requiere_roles("Coordinador", "Administrador")
 def catalogo_editar(request, slug, pk):
     cfg = _get_cfg(slug)
+    _verificar_permiso_catalogo(request.user, slug)
     FormClass = cfg["form"]
     obj = get_object_or_404(cfg["model"], pk=pk)
 
     if request.method == "POST":
+        snapshot_prev = _snapshot_catalogo(slug, obj) if slug in CATALOGOS_AUDITADOS else None
+        cerrado_prev = getattr(obj, "cerrado", None) if slug == "trimestres" else None
         form = FormClass(request.POST, instance=obj)
         if form.is_valid():
             obj = form.save()
+            if slug in CATALOGOS_AUDITADOS:
+                if slug == "trimestres" and cerrado_prev is not None and cerrado_prev != obj.cerrado:
+                    accion_aud = "CIERRE_TRIMESTRE" if obj.cerrado else "REAPERTURA_TRIMESTRE"
+                elif slug == "roles":
+                    accion_aud = "CAMBIO_ROL"
+                else:
+                    accion_aud = "EDICION"
+                registrar_auditoria(
+                    usuario=request.user,
+                    accion=accion_aud,
+                    entidad=CATALOGOS_AUDITADOS[slug],
+                    objeto_id=getattr(obj, "codigo", None) or obj.pk,
+                    valor_anterior=snapshot_prev,
+                    valor_nuevo=_snapshot_catalogo(slug, obj),
+                    observacion=f"Edición de {cfg['singular']}: {obj}",
+                )
             messages.success(request, f"{cfg['singular']} '{obj}' actualizado correctamente.")
             return redirect("principal:catalogo_lista", slug=slug)
     else:
         form = FormClass(instance=obj)
 
+    ctx_ret = _contexto_retorno_catalogo(request.user, slug, cfg)
     return renderizar(
         request,
         "principal/catalogo_form.html",
         {
-            "pagina": "administracion",
+            **ctx_ret,
             "slug": slug,
             "titulo": f"Editar {cfg['singular']}",
             "subtitulo": str(obj),
@@ -325,16 +457,18 @@ def catalogo_editar(request, slug, pk):
     )
 
 
-@requiere_roles("Administrador")
+@requiere_roles("Coordinador", "Administrador")
 def catalogo_accion(request, slug, pk):
+    cfg = _get_cfg(slug)
+    _verificar_permiso_catalogo(request.user, slug)
     if request.method != "POST":
         return redirect("principal:catalogo_lista", slug=slug)
 
-    cfg = _get_cfg(slug)
     obj = get_object_or_404(cfg["model"], pk=pk)
     toggle_field = cfg["toggle_field"]
 
     if toggle_field:
+        snapshot_prev = _snapshot_catalogo(slug, obj) if slug in CATALOGOS_AUDITADOS else None
         nuevo_valor = not getattr(obj, toggle_field)
         setattr(obj, toggle_field, nuevo_valor)
         obj.save(update_fields=[toggle_field])
@@ -342,8 +476,38 @@ def catalogo_accion(request, slug, pk):
             estado = "cerrado" if nuevo_valor else "reabierto"
         else:
             estado = "activado" if nuevo_valor else "desactivado"
+
+        if slug in CATALOGOS_AUDITADOS:
+            if slug == "trimestres":
+                accion_aud = "CIERRE_TRIMESTRE" if nuevo_valor else "REAPERTURA_TRIMESTRE"
+            else:
+                accion_aud = "ACTIVACION" if nuevo_valor else "DESACTIVACION"
+            obs_extra = (request.POST.get("observacion") or "").strip()
+            obs_final = f"{cfg['singular']} '{obj}' {estado}."
+            if obs_extra:
+                obs_final = f"{obs_final} Motivo: {obs_extra}"
+            registrar_auditoria(
+                usuario=request.user,
+                accion=accion_aud,
+                entidad=CATALOGOS_AUDITADOS[slug],
+                objeto_id=getattr(obj, "codigo", None) or obj.pk,
+                valor_anterior=snapshot_prev,
+                valor_nuevo=_snapshot_catalogo(slug, obj),
+                observacion=obs_final,
+            )
+
         messages.success(request, f"{cfg['singular']} '{obj}' {estado} correctamente.")
     else:
+        if slug == "asignaciones-meta":
+            try:
+                validar_trimestre_abierto(
+                    trimestre=obj.trimestre,
+                    contexto="la eliminación de asignaciones de meta",
+                )
+            except ValidationError as exc:
+                messages.error(request, " ".join(exc.messages))
+                return redirect("principal:catalogo_lista", slug=slug)
+
         if slug == "roles":
             if obj.name in ROLES_BASE_SISTEMA:
                 messages.error(request, f"El rol base '{obj.name}' no se puede eliminar.")
@@ -355,9 +519,20 @@ def catalogo_accion(request, slug, pk):
                 )
                 return redirect("principal:catalogo_lista", slug=slug)
 
+        snapshot_prev = _snapshot_catalogo(slug, obj) if slug in CATALOGOS_AUDITADOS else None
+        obj_id_aud = getattr(obj, "codigo", None) or obj.pk
         nombre = str(obj)
         try:
             obj.delete()
+            if slug in CATALOGOS_AUDITADOS:
+                registrar_auditoria(
+                    usuario=request.user,
+                    accion="ELIMINACION_ROL" if slug == "roles" else "ELIMINACION",
+                    entidad=CATALOGOS_AUDITADOS[slug],
+                    objeto_id=obj_id_aud,
+                    valor_anterior=snapshot_prev,
+                    observacion=f"Eliminación de {cfg['singular']}: {nombre}",
+                )
             messages.success(request, f"{cfg['singular']} '{nombre}' eliminado correctamente.")
         except ProtectedError:
             messages.error(

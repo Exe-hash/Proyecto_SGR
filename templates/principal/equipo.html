@@ -16,106 +16,205 @@
     </div>
 
     <div class="d-flex flex-wrap gap-2 align-items-center">
-      {% if es_admin_equipo %}
-      <form method="get" class="d-flex gap-2">
-        <select name="delegacion_id" class="form-select form-select-sm" onchange="this.form.submit()">
+      <form method="get" class="d-flex flex-wrap gap-2 align-items-center">
+        {% if es_admin_equipo %}
+        <select name="delegacion_id" class="form-select form-select-sm w-auto" onchange="this.form.submit()">
           <option value="">Todas las delegaciones</option>
           {% for d in delegaciones %}
             <option value="{{ d.id }}" {% if filtro_deleg == d.id|stringformat:"s" %}selected{% endif %}>{{ d.nombre }}</option>
           {% endfor %}
         </select>
+        {% endif %}
+        <select name="funcionario_id" class="form-select form-select-sm w-auto" onchange="this.form.submit()">
+          <option value="">Todos los funcionarios</option>
+          {% for f in funcionarios_delegacion %}
+            <option value="{{ f.id }}" {% if filtro_func == f.id|stringformat:"s" %}selected{% endif %}>{{ f.get_full_name|default:f.username }}</option>
+          {% endfor %}
+        </select>
+        <select name="estado" class="form-select form-select-sm w-auto" onchange="this.form.submit()">
+          <option value="">Todos los estados</option>
+          {% for est in estados_semaforo %}
+            <option value="{{ est }}" {% if filtro_estado == est %}selected{% endif %}>{{ est }}</option>
+          {% endfor %}
+        </select>
+        {% if tiene_filtros_activos %}
+          <a href="{% url 'principal:equipo' %}" class="btn btn-sm btn-outline-secondary fw-semibold">Limpiar filtros</a>
+        {% endif %}
       </form>
-      {% endif %}
 
-      <button type="button" class="btn btn-sm btn-outline-secondary fw-bold" data-bs-toggle="modal" data-bs-target="#modalAusencia">
-        ＋ Informar Ausencia
+      <a href="{% url 'principal:exportar_informe_equipo' %}?periodo={{ periodo_activo.codigo }}{% if filtro_deleg %}&delegacion_id={{ filtro_deleg }}{% endif %}{% if filtro_func %}&funcionario_id={{ filtro_func }}{% endif %}{% if filtro_estado %}&estado={{ filtro_estado|urlencode }}{% endif %}" class="btn btn-sm btn-outline-dark fw-bold">
+        Exportar Informe CSV
+      </a>
+
+      {% if puede_gestionar_equipo %}
+      <button type="button" class="btn btn-sm btn-outline-secondary fw-bold" {% if not trimestre_cerrado %}data-bs-toggle="modal" data-bs-target="#modalAusencia"{% else %}disabled title="Trimestre cerrado — modo solo lectura"{% endif %}>
+        + Informar Ausencia
       </button>
-      <button type="button" class="btn btn-sm btn-danger fw-bold" style="background-color: #ad0007;" data-bs-toggle="modal" data-bs-target="#modalAjuste">
-        ＋ Felicitación / Reclamo
+      <button type="button" class="btn btn-sm btn-danger fw-bold" style="background-color: #ad0007;" {% if not trimestre_cerrado %}data-bs-toggle="modal" data-bs-target="#modalAjuste"{% else %}disabled title="Trimestre cerrado — modo solo lectura"{% endif %}>
+        + Felicitación / Reclamo
       </button>
+      {% endif %}
     </div>
   </div>
 
+  {% include "principal/partials/banner_trimestre_cerrado.html" %}
 
-  <div class="row g-4 mb-4">
-    <div class="col-md-3">
-      <div class="card shadow-sm border-0 rounded-4 h-100 p-4">
-        <h6 class="text-muted fw-bold mb-2">Semáforo de Delegación</h6>
-        <div class="d-flex align-items-baseline gap-2">
-          <h2 class="display-5 fw-bold mb-0">{{ avance_global }}%</h2>
-          <span class="badge {{ semaforo_global.badge }}">{{ semaforo_global.estado }}</span>
+
+  <div class="row row-cols-1 row-cols-sm-2 row-cols-xl-4 g-4 align-items-stretch mb-4">
+    <div class="col">
+      <div class="card shadow-sm border-0 rounded-4 h-100 d-flex flex-column equipo-kpi-card">
+        <h6 class="equipo-kpi-title">
+          <span class="help-hint" title="Promedio de cumplimiento real de los funcionarios frente a la meta esperada al día">Semáforo de Delegación</span>
+        </h6>
+        <div class="d-flex align-items-center justify-content-between gap-2 my-auto">
+          <span class="equipo-kpi-value text-dark">{{ avance_global }}%</span>
+          <span class="badge {{ semaforo_global.badge }} px-2 py-1">{{ semaforo_global.estado }}</span>
         </div>
-        <div class="progress mt-3" style="height: 8px;">
+        <div class="d-flex justify-content-between small mt-2">
+          <span class="text-muted help-hint" title="Meta esperada al día: avance proporcional esperado según los días hábiles transcurridos del trimestre">Esperado: <strong>{{ meta_esperada_pct }}%</strong></span>
+          <span class="{% if diferencia_global_pct >= 0 %}text-success{% else %}text-danger{% endif %} fw-bold">
+            {% if diferencia_global_pct >= 0 %}+{% endif %}{{ diferencia_global_pct }}%
+          </span>
+        </div>
+        <div class="progress mt-2" style="height: 8px;">
           <div class="progress-bar {{ semaforo_global.bar }}" style="width: {{ barra_global }}%;"></div>
         </div>
       </div>
     </div>
 
-    <div class="col-md-3">
-      <div class="card shadow-sm border-0 rounded-4 h-100 p-4">
-        <h6 class="text-muted fw-bold mb-2">Evidencias Aprobadas</h6>
-        <h2 class="display-5 fw-bold text-success mb-1">{{ total_aprobadas }}</h2>
-        <small class="text-muted">{{ total_puntaje_valido }} con puntaje válido</small>
+    <div class="col">
+      <div class="card shadow-sm border-0 rounded-4 h-100 d-flex flex-column equipo-kpi-card">
+        <h6 class="equipo-kpi-title">Evidencias Aprobadas</h6>
+        <div class="my-auto">
+          <span class="equipo-kpi-value text-success">{{ total_aprobadas }}</span>
+        </div>
+        <span class="equipo-kpi-sub mt-3">{{ total_puntaje_valido }} con puntaje válido</span>
       </div>
     </div>
 
-    <div class="col-md-3">
-      <div class="card shadow-sm border-0 rounded-4 h-100 p-4">
-        <h6 class="text-muted fw-bold mb-2">Actividad y Revisión</h6>
-        <div class="d-flex justify-content-between mt-2">
+    <div class="col">
+      <div class="card shadow-sm border-0 rounded-4 h-100 d-flex flex-column equipo-kpi-card">
+        <h6 class="equipo-kpi-title">Actividad y Revisión</h6>
+        <div class="equipo-kpi-split my-auto">
           <div>
-            <h3 class="fw-bold mb-0">{{ total_general }}</h3>
-            <small class="text-muted">Registradas</small>
+            <span class="equipo-kpi-value text-dark">{{ total_general }}</span>
+            <span class="equipo-kpi-sub">Registradas</span>
           </div>
           <div>
-            <h3 class="fw-bold mb-0 text-warning">{{ total_revision }}</h3>
-            <small class="text-muted">Pendientes</small>
+            <span class="equipo-kpi-value text-warning">{{ total_revision }}</span>
+            <span class="equipo-kpi-sub">Pendientes</span>
           </div>
         </div>
       </div>
     </div>
 
-    <div class="col-md-3">
-      <div class="card shadow-sm border-0 rounded-4 h-100 p-4">
-        <h6 class="text-muted fw-bold mb-2">Tubos del Período</h6>
-        <div class="d-flex justify-content-between mt-2">
+    <div class="col">
+      <div class="card shadow-sm border-0 rounded-4 h-100 d-flex flex-column equipo-kpi-card">
+        <h6 class="equipo-kpi-title">
+          <span class="help-hint" title="Compromisos del Tubo de Seguimiento y cartas de Oficina de Partes registrados en el período">Tubos del Período</span>
+        </h6>
+        <div class="equipo-kpi-split my-auto">
           <div>
-            <h3 class="fw-bold mb-0 text-primary">{{ total_compromisos }}</h3>
-            <small class="text-muted">Compromisos</small>
+            <span class="equipo-kpi-value text-primary">{{ total_compromisos }}</span>
+            <span class="equipo-kpi-sub">Compromisos</span>
           </div>
           <div>
-            <h3 class="fw-bold mb-0 text-dark">{{ total_cartas }}</h3>
-            <small class="text-muted">Cartas</small>
+            <span class="equipo-kpi-value text-dark">{{ total_cartas }}</span>
+            <span class="equipo-kpi-sub">Cartas</span>
           </div>
         </div>
+        <span class="equipo-kpi-sub mt-2">Compromisos y cartas en seguimiento</span>
       </div>
     </div>
   </div>
 
+  <!-- Bloque de Alertas Operativas (HU-19, HU-21, HU-31) -->
+  <div class="card shadow-sm border-0 rounded-4 mb-4 border-start border-4 {% if alertas_operativas.total_alertas %}border-danger{% else %}border-success{% endif %}">
+    <div class="card-body py-3">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <div>
+          <h6 class="fw-bold mb-0">Alertas Operativas del Período</h6>
+          <small class="text-muted">
+            Umbral de inactividad: {{ alertas_operativas.umbral_dias_sin_ingreso }} días hábiles sin ingreso válido · {{ dias_transcurridos }}/{{ dias_totales_periodo }} días hábiles transcurridos.
+          </small>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+          <span class="badge {% if alertas_operativas.total_compromisos_vencidos %}bg-danger{% else %}bg-secondary{% endif %} px-2 py-1">
+            Compromisos vencidos: {{ alertas_operativas.total_compromisos_vencidos }}
+          </span>
+          <span class="badge {% if alertas_operativas.total_pendientes_verificacion %}bg-warning text-dark{% else %}bg-secondary{% endif %} px-2 py-1">
+            Pendientes de verificación: {{ alertas_operativas.total_pendientes_verificacion }}
+          </span>
+          <span class="badge {% if alertas_operativas.total_rezagados %}bg-danger{% else %}bg-success{% endif %} px-2 py-1">
+            Funcionarios rezagados: {{ alertas_operativas.total_rezagados }}
+          </span>
+        </div>
+      </div>
+      {% if alertas_operativas.total_alertas %}
+      <div class="row g-3 small">
+        <div class="col-lg-6">
+          <div class="border rounded-3 p-2 h-100 bg-light">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <strong>Funcionarios bajo umbral / rezagados</strong>
+              <span class="text-muted">{{ alertas_operativas.total_rezagados }}</span>
+            </div>
+            {% for rz in alertas_operativas.funcionarios_rezagados %}
+              <div class="d-flex justify-content-between align-items-center py-1 border-top">
+                <span><strong>{{ rz.nombre }}</strong> · {{ rz.motivo_rezago }}</span>
+                <a href="{% url 'principal:panel' %}?funcionario={{ rz.id }}" class="btn btn-xs btn-link p-0 text-decoration-none">Revisar</a>
+              </div>
+            {% empty %}
+              <div class="text-muted">Sin funcionarios rezagados en este filtro.</div>
+            {% endfor %}
+          </div>
+        </div>
+        <div class="col-lg-6">
+          <div class="border rounded-3 p-2 h-100 bg-light">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <strong>Compromisos vencidos sin cierre</strong>
+              <a href="{% url 'principal:agenda' %}" class="text-decoration-none">Ir al Tubo</a>
+            </div>
+            {% for cv in alertas_operativas.compromisos_vencidos %}
+              <div class="d-flex justify-content-between align-items-center py-1 border-top">
+                <span class="text-truncate me-2"><strong>{{ cv.codigo }}</strong> · {{ cv.titulo|truncatechars:42 }}</span>
+                <span class="text-danger text-nowrap">{{ cv.fecha_limite|date:"d/m/Y"|default:"Vencido" }}</span>
+              </div>
+            {% empty %}
+              <div class="text-muted">No hay compromisos vencidos sin cierre en este período.</div>
+            {% endfor %}
+          </div>
+        </div>
+      </div>
+      {% else %}
+      <div class="small text-success fw-bold">Sin alertas operativas activas para el filtro actual.</div>
+      {% endif %}
+    </div>
+  </div>
 
-  <div class="row g-4 mb-4">
-    <div class="col-lg-6">
+
+  <div class="row row-cols-1 row-cols-lg-2 g-4 mb-4">
+    <div class="col">
       <div class="card shadow-sm border-0 rounded-4 p-3 h-100">
         <h6 class="fw-bold mb-3">Semáforo de Cumplimiento por Funcionario (%)</h6>
-        <div style="height: 240px;"><canvas id="chartEquipoSemaforo"></canvas></div>
+        <div style="position: relative; height: 240px;"><canvas id="chartEquipoSemaforo"></canvas></div>
       </div>
     </div>
-    <div class="col-lg-6">
+    <div class="col">
       <div class="card shadow-sm border-0 rounded-4 p-3 h-100">
         <h6 class="fw-bold mb-3">Carga de Trabajo (Registradas vs Aprobadas Válidas)</h6>
-        <div style="height: 240px;"><canvas id="chartEquipoCarga"></canvas></div>
+        <div style="position: relative; height: 240px;"><canvas id="chartEquipoCarga"></canvas></div>
       </div>
     </div>
-    <div class="col-lg-7">
+    <div class="col">
       <div class="card shadow-sm border-0 rounded-4 p-3 h-100">
         <h6 class="fw-bold mb-3">Tendencia Mensual de Evidencias</h6>
-        <div style="height: 230px;"><canvas id="chartEquipoTendencia"></canvas></div>
+        <div style="position: relative; height: 240px;"><canvas id="chartEquipoTendencia"></canvas></div>
       </div>
     </div>
-    <div class="col-lg-5">
+    <div class="col">
       <div class="card shadow-sm border-0 rounded-4 p-3 h-100">
         <h6 class="fw-bold mb-3">Estado de Compromisos en el Tubo</h6>
-        <div style="height: 230px;"><canvas id="chartEquipoCompromisos"></canvas></div>
+        <div style="position: relative; height: 240px;"><canvas id="chartEquipoCompromisos"></canvas></div>
       </div>
     </div>
   </div>
@@ -126,7 +225,7 @@
       <h5 class="mb-0 fw-bold">Detalle por Funcionario <span class="text-muted fw-normal fs-6">({% now "d M Y" %})</span></h5>
       <div class="d-flex gap-2">
         <input type="search" class="form-control form-control-sm" placeholder="Buscar funcionario..." data-filtro-tabla="tabla-equipo">
-        <button type="button" id="btn-exportar-csv" class="btn btn-outline-primary btn-sm text-nowrap">Exportar CSV</button>
+        <a href="{% url 'principal:exportar_informe_equipo' %}?periodo={{ periodo_activo.codigo }}{% if filtro_deleg %}&delegacion_id={{ filtro_deleg }}{% endif %}{% if filtro_func %}&funcionario_id={{ filtro_func }}{% endif %}{% if filtro_estado %}&estado={{ filtro_estado|urlencode }}{% endif %}" class="btn btn-outline-primary btn-sm text-nowrap">Exportar CSV</a>
       </div>
     </div>
 
@@ -135,8 +234,9 @@
         <thead class="table-light">
           <tr>
             <th class="ps-4">Funcionario</th>
-            <th>Semáforo</th>
-            <th>Cumplimiento</th>
+            <th><span class="help-hint" title="Óptimo: igual o sobre la meta esperada al día; En riesgo: 60% a 99% de lo esperado; Crítico: bajo 60%">Semáforo</span></th>
+            <th><span class="help-hint" title="Meta esperada al día: avance proporcional esperado según los días hábiles transcurridos del trimestre">Cumplimiento vs Esperado</span></th>
+            <th>Actividad Reciente</th>
             <th>Carga / Válidas</th>
             <th>Ausencias / Ajustes</th>
             <th class="text-end pe-4">Detalle</th>
@@ -144,26 +244,43 @@
         </thead>
         <tbody>
           {% for p in equipo %}
-          <tr>
+          <tr {% if p.en_rezago %}class="table-danger bg-opacity-10"{% endif %}>
             <td class="ps-4">
               <div class="d-flex align-items-center gap-3">
                 <div class="bg-secondary bg-opacity-25 rounded-circle d-flex align-items-center justify-content-center fw-bold text-secondary" style="width: 38px; height: 38px;">
                   {{ p.iniciales }}
                 </div>
                 <div>
-                  <strong class="d-block">{{ p.nombre }}</strong>
+                  <strong class="d-block">
+                    {{ p.nombre }}
+                    {% if p.en_rezago %}
+                      <span class="badge bg-danger ms-1">Rezago</span>
+                    {% endif %}
+                  </strong>
                   <small class="text-muted">{{ p.cargo }} · {{ p.delegacion }}</small>
                 </div>
               </div>
             </td>
             <td><span class="badge rounded-pill {{ p.badge }}">{{ p.estado }}</span></td>
-            <td style="min-width: 170px;">
+            <td style="min-width: 190px;">
               <div class="d-flex justify-content-between small mb-1">
                 <strong>{{ p.porcentaje }}%</strong>
-                <span class="text-muted">mín {{ p.meta_minima }}%</span>
+                <span class="text-muted">esp. {{ p.meta_esperada_pct }}%</span>
+                <span class="{% if p.diferencia_meta_pct >= 0 %}text-success{% else %}text-danger{% endif %} fw-bold">
+                  {% if p.diferencia_meta_pct >= 0 %}+{% endif %}{{ p.diferencia_meta_pct }}%
+                </span>
               </div>
               <div class="progress" style="height: 6px;">
                 <div class="progress-bar {{ p.bar }}" style="width: {{ p.barra }}%;"></div>
+              </div>
+            </td>
+            <td class="small">
+              <div>
+                <strong>Último:</strong>
+                {% if p.ultimo_ingreso_valido %}{{ p.ultimo_ingreso_valido|date:"d/m/Y" }}{% else %}<span class="text-danger">Sin ingresos</span>{% endif %}
+              </div>
+              <div class="text-muted">
+                {{ p.dias_sin_ingreso }} d. háb. sin ingreso · {{ p.promedio_diario }}/día
               </div>
             </td>
             <td class="small">
@@ -183,7 +300,7 @@
           </tr>
           {% empty %}
           <tr>
-            <td colspan="6" class="text-center p-5 text-muted">No hay funcionarios registrados para el filtro seleccionado.</td>
+            <td colspan="7" class="text-center p-5 text-muted">No hay funcionarios registrados para el filtro seleccionado.</td>
           </tr>
           {% endfor %}
         </tbody>
@@ -245,6 +362,7 @@
       <form method="post" action="{% url 'principal:registrar_ajuste_desempeno' %}" enctype="multipart/form-data">
         {% csrf_token %}
         <div class="modal-body">
+          <fieldset {% if trimestre_cerrado %}disabled{% endif %}>
           <p class="text-muted small">Al guardar, el sistema notificará automáticamente por correo al funcionario y ajustará su semáforo.</p>
           <div class="mb-3">
             <label class="form-label small fw-bold">Funcionario *</label>
@@ -285,10 +403,11 @@
             <input type="file" name="archivo_respaldo" id="ajuste-respaldo-input" class="form-control" accept=".pdf,.jpg,.jpeg,.png" required>
             <small class="text-muted">Obligatorio para felicitaciones.</small>
           </div>
+          </fieldset>
         </div>
         <div class="modal-footer border-top-0">
           <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancelar</button>
-          <button type="submit" class="btn btn-danger fw-bold" style="background-color: #ad0007;">Guardar y Notificar</button>
+          <button type="submit" class="btn btn-danger fw-bold" style="background-color: #ad0007;" {% if trimestre_cerrado %}disabled{% endif %}>Guardar y Notificar</button>
         </div>
       </form>
     </div>
@@ -306,6 +425,7 @@
       <form method="post" action="{% url 'principal:registrar_ausencia' %}">
         {% csrf_token %}
         <div class="modal-body">
+          <fieldset {% if trimestre_cerrado %}disabled{% endif %}>
           <div class="mb-3">
             <label class="form-label small fw-bold">Funcionario *</label>
             <select name="funcionario_id" class="form-select" required>
@@ -352,10 +472,11 @@
             <label class="form-label small fw-bold">Observación</label>
             <textarea name="observacion" class="form-control" rows="2"></textarea>
           </div>
+          </fieldset>
         </div>
         <div class="modal-footer border-top-0">
           <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancelar</button>
-          <button type="submit" class="btn btn-danger fw-bold" style="background-color: #ad0007;">Registrar y Ajustar Metas</button>
+          <button type="submit" class="btn btn-danger fw-bold" style="background-color: #ad0007;" {% if trimestre_cerrado %}disabled{% endif %}>Registrar y Ajustar Metas</button>
         </div>
       </form>
     </div>
@@ -403,10 +524,49 @@ document.addEventListener("DOMContentLoaded", function () {
   if (!raw || typeof Chart === "undefined") return;
   const data = JSON.parse(raw.textContent);
 
+  function dividirEtiquetaHorizontal(texto, maxPorLinea, maxLineas) {
+    const limpio = String(texto || "").trim().replace(/\s+/g, " ");
+    if (!limpio) return [""];
+    const limiteBase = maxPorLinea || 14;
+    const topeLineas = maxLineas || 3;
+    const palabras = limpio.split(" ");
+
+    function agrupar(ancho) {
+      const filas = [];
+      let actual = "";
+      for (let i = 0; i < palabras.length; i++) {
+        const palabra = palabras[i];
+        const candidato = actual ? actual + " " + palabra : palabra;
+        if (!actual || candidato.length <= ancho) {
+          actual = candidato;
+        } else {
+          filas.push(actual);
+          actual = palabra;
+        }
+      }
+      if (actual) filas.push(actual);
+      return filas;
+    }
+
+    let lineas = agrupar(limiteBase);
+    if (lineas.length > topeLineas) {
+      let ancho = Math.max(limiteBase + 2, Math.ceil(limpio.length / topeLineas));
+      while (lineas.length > topeLineas && ancho < limpio.length) {
+        lineas = agrupar(ancho);
+        ancho += 2;
+      }
+      if (lineas.length > topeLineas) {
+        lineas = lineas.slice(0, topeLineas - 1).concat([lineas.slice(topeLineas - 1).join(" ")]);
+      }
+    }
+    return lineas;
+  }
+
+  const semaforoLabelsCompletas = data.semaforo_equipo.labels.length ? data.semaforo_equipo.labels : ["Sin datos"];
   new Chart(document.getElementById("chartEquipoSemaforo"), {
     type: "bar",
     data: {
-      labels: data.semaforo_equipo.labels.length ? data.semaforo_equipo.labels : ["Sin datos"],
+      labels: semaforoLabelsCompletas.map(l => dividirEtiquetaHorizontal(l, 14, 3)),
       datasets: [{
         label: "% Cumplimiento",
         data: data.semaforo_equipo.values.length ? data.semaforo_equipo.values : [0],
@@ -417,15 +577,36 @@ document.addEventListener("DOMContentLoaded", function () {
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      scales: { y: { beginAtZero: true, max: 120 } },
-      plugins: { legend: { display: false } }
+      scales: {
+        x: {
+          ticks: {
+            maxRotation: 0,
+            minRotation: 0,
+            autoSkip: false,
+            font: { size: 11 }
+          }
+        },
+        y: { beginAtZero: true, max: 120 }
+      },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: function (items) {
+              if (!items.length) return "";
+              return semaforoLabelsCompletas[items[0].dataIndex] || "";
+            }
+          }
+        }
+      }
     }
   });
 
+  const cargaLabelsCompletas = data.carga_trabajo.labels.length ? data.carga_trabajo.labels : ["Sin datos"];
   new Chart(document.getElementById("chartEquipoCarga"), {
     type: "bar",
     data: {
-      labels: data.carga_trabajo.labels.length ? data.carga_trabajo.labels : ["Sin datos"],
+      labels: cargaLabelsCompletas.map(l => dividirEtiquetaHorizontal(l, 14, 3)),
       datasets: [
         { label: "Total registradas", data: data.carga_trabajo.registradas, backgroundColor: "#6c757d", borderRadius: 4 },
         { label: "Aprobadas válidas", data: data.carga_trabajo.validas, backgroundColor: "#198754", borderRadius: 4 }
@@ -434,7 +615,27 @@ document.addEventListener("DOMContentLoaded", function () {
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+      scales: {
+        x: {
+          ticks: {
+            maxRotation: 0,
+            minRotation: 0,
+            autoSkip: false,
+            font: { size: 11 }
+          }
+        },
+        y: { beginAtZero: true, ticks: { precision: 0 } }
+      },
+      plugins: {
+        tooltip: {
+          callbacks: {
+            title: function (items) {
+              if (!items.length) return "";
+              return cargaLabelsCompletas[items[0].dataIndex] || "";
+            }
+          }
+        }
+      }
     }
   });
 
@@ -450,7 +651,10 @@ document.addEventListener("DOMContentLoaded", function () {
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+      scales: {
+        x: { ticks: { maxRotation: 0, minRotation: 0, autoSkip: false } },
+        y: { beginAtZero: true, ticks: { precision: 0 } }
+      }
     }
   });
 
