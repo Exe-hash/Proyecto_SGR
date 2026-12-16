@@ -51,10 +51,13 @@ from .reglas import (
     es_registro_aprobado,
     es_tarea_autogestionada,
     inicio_semana_actual,
+    meta_compatible_con_funcionario,
     motivos_sin_puntaje_evidencia,
     motivos_sin_puntaje_gestion,
     normalizar_rut,
+    obtener_asignaciones_meta_activas,
     obtener_o_actualizar_vecino,
+    obtener_trimestre_activo,
     obtener_trimestre_para_fecha,
     validar_estado_verificacion,
     validar_limite_diario,
@@ -89,6 +92,21 @@ def usuario_tiene_rol(usuario, *roles):
     )
 
 
+def usuario_es_area_social(usuario) -> bool:
+    """
+    Indica si el usuario pertenece al rol Funcionario y su cargo tiene
+    es_area_social=True (único perfil autorizado para crear/editar/derivar Casos Sociales).
+    """
+    if not usuario or not usuario.is_authenticated:
+        return False
+    if not usuario.groups.filter(name="Funcionario").exists():
+        return False
+    if usuario.groups.filter(name="Delegado").exists():
+        return False
+    perfil = getattr(usuario, "perfil", None)
+    return bool(perfil and perfil.cargo and perfil.cargo.es_area_social)
+
+
 def requiere_roles(*roles):
     """Protege una vista y devuelve error 403 si el rol no está autorizado."""
 
@@ -103,6 +121,21 @@ def requiere_roles(*roles):
         return vista_protegida
 
     return decorador
+
+
+def requiere_area_social(vista):
+    """Restringe una vista exclusivamente a Funcionarios cuyo cargo tenga es_area_social=True."""
+
+    @login_required(login_url="principal:inicio")
+    @wraps(vista)
+    def vista_protegida(request, *args, **kwargs):
+        if not usuario_es_area_social(request.user):
+            raise PermissionDenied(
+                "Solo usuarios con rol Funcionario y cargo de Área Social pueden realizar esta acción."
+            )
+        return vista(request, *args, **kwargs)
+
+    return vista_protegida
 
 
 def _contar_pendientes_trimestre(trimestre: Trimestre) -> tuple[int, int]:
@@ -198,7 +231,7 @@ def contexto_usuario(request, **contexto):
             "puede_ver_panel": puede_ver_panel,
             "puede_registrar_actividades": puede_registrar_actividades,
             "puede_ver_agenda": puede_ver_agenda,
-            "es_area_social": True if perfil and perfil.cargo and "social" in perfil.cargo.nombre.lower() else False,
+            "es_area_social": usuario_es_area_social(request.user),
             "puede_ver_equipo": puede_ver_equipo,
             "puede_ver_coordinacion": puede_ver_coordinacion,
             "puede_verificar_evidencias": puede_verificar_evidencias,
@@ -221,6 +254,24 @@ def _rango_periodo_activo(request):
     periodo = contexto_periodo_actual(request)["periodo_activo"]
     return periodo["fecha_inicio"], periodo["fecha_fin"]
 
+
+def _funcionarios_activos_queryset(delegacion=None):
+    """
+    Devuelve los usuarios activos con rol 'Funcionario', sin excluir a quienes
+    aún no tengan actividades o metas cargadas en el trimestre. Si se indica una
+    delegación, filtra estrictamente por perfil.delegacion.
+    """
+    qs = (
+        User.objects.filter(is_active=True, groups__name="Funcionario")
+        .select_related("perfil__cargo", "perfil__delegacion", "perfil__territorio")
+        .order_by("first_name", "last_name", "username")
+        .distinct()
+    )
+    if delegacion is not None:
+        qs = qs.filter(perfil__delegacion=delegacion)
+    return qs
+
+
 def _resolver_usuario_objetivo(request):
     """
     Permite a Administrador y Coordinador inspeccionar cualquier funcionario y a Delegado
@@ -238,18 +289,14 @@ def _resolver_usuario_objetivo(request):
             "viendo_otro_usuario": False,
         }
 
-    funcionarios_qs = (
-        User.objects.filter(is_active=True, groups__name="Funcionario")
-        .select_related("perfil__cargo", "perfil__delegacion")
-        .order_by("first_name", "last_name", "username")
-        .distinct()
-    )
     if es_delegado and not (es_admin or es_coordinador):
         perfil_del = getattr(request.user, "perfil", None)
         if perfil_del and perfil_del.delegacion_id:
-            funcionarios_qs = funcionarios_qs.filter(perfil__delegacion_id=perfil_del.delegacion_id)
+            funcionarios_qs = _funcionarios_activos_queryset(perfil_del.delegacion)
         else:
-            funcionarios_qs = funcionarios_qs.none()
+            funcionarios_qs = User.objects.none()
+    else:
+        funcionarios_qs = _funcionarios_activos_queryset()
 
     param = request.GET.get("funcionario")
     if param == "propio":
@@ -292,8 +339,7 @@ def destino_por_rol(usuario):
         return "principal:coordinacion"
     if usuario_tiene_rol(usuario, "Delegado"):
         return "principal:equipo"
-    perfil = getattr(usuario, "perfil", None)
-    if perfil and perfil.cargo and "social" in perfil.cargo.nombre.lower():
+    if usuario_es_area_social(usuario):
         return "principal:area_social"
     return "principal:panel"
 
@@ -352,7 +398,7 @@ def actividades(request):
     hoy = timezone.localdate()
     lunes_semana = fecha_minima_semana_abierta(hoy)
     perfil = getattr(request.user, "perfil", None)
-    trimestre_actual = obtener_trimestre_para_fecha(hoy)
+    trimestre_activo = obtener_trimestre_activo(hoy=hoy)
 
     if request.method == "POST":
         fecha_str = (request.POST.get("fecha") or "").strip()
@@ -362,11 +408,10 @@ def actividades(request):
         contacto = (request.POST.get("contacto") or "").strip()
         telefono = (request.POST.get("telefono") or "").strip()
         fotografia = request.FILES.get("fotografia")
-        meta_id = (request.POST.get("meta_id") or "").strip() or None
+        meta_id_legacy = (request.POST.get("meta_id") or "").strip() or None
         asignacion_meta_id = (request.POST.get("asignacion_meta_id") or "").strip() or None
         subtipo_id = (request.POST.get("subtipo_atencion_id") or "").strip() or None
         hito_id = (request.POST.get("hito_id") or "").strip() or None
-        es_usuario_delegado = request.POST.get("es_usuario_delegado") == "on"
 
         try:
             fecha_reg = date.fromisoformat(fecha_str) if fecha_str else hoy
@@ -395,15 +440,35 @@ def actividades(request):
         subtipo_obj = SubtipoAtencion.objects.filter(pk=subtipo_id, activo=True).first() if subtipo_id else None
         hito_obj = Hito.objects.filter(pk=hito_id).first() if hito_id else None
         trimestre_obj = obtener_trimestre_para_fecha(fecha_reg)
+        trimestre_esperado = trimestre_obj or trimestre_activo
 
-        asig_obj = (
-            AsignacionMeta.objects.select_related("catalogo_meta")
-            .filter(pk=asignacion_meta_id, funcionario=request.user)
-            .first()
-            if asignacion_meta_id
-            else None
-        )
-        meta_obj = Meta.objects.filter(pk=meta_id, vigente=True).first() if meta_id else None
+        if meta_id_legacy and not asignacion_meta_id:
+            messages.error(
+                request,
+                "La meta enviada no es válida. Debes seleccionar una meta asignada a tu usuario en el trimestre activo.",
+            )
+            return redirect("principal:actividades")
+
+        asig_obj = None
+        if asignacion_meta_id:
+            if not asignacion_meta_id.isdigit():
+                messages.error(request, "La meta seleccionada no es válida.")
+                return redirect("principal:actividades")
+            asig_obj = (
+                obtener_asignaciones_meta_activas(
+                    request.user,
+                    trimestre=trimestre_esperado,
+                    hoy=hoy,
+                )
+                .filter(pk=int(asignacion_meta_id))
+                .first()
+            )
+            if asig_obj is None:
+                messages.error(
+                    request,
+                    "La meta seleccionada no pertenece a tus asignaciones activas en el trimestre vigente.",
+                )
+                return redirect("principal:actividades")
 
         vecino_obj = obtener_o_actualizar_vecino(
             rut=rut_vecino,
@@ -418,14 +483,11 @@ def actividades(request):
             if not telefono:
                 telefono = vecino_obj.telefono
 
+        etiqueta_defecto = "Actividad social" if usuario_es_area_social(request.user) else "Actividad territorial"
         item_medir_txt = (
             asig_obj.catalogo_meta.nombre
             if asig_obj
-            else (
-                meta_obj.nombre
-                if meta_obj
-                else (subtipo_obj.nombre if subtipo_obj else "Actividad territorial")
-            )
+            else (subtipo_obj.nombre if subtipo_obj else etiqueta_defecto)
         )[:150]
 
         codigo_evi = f"EVI-{uuid.uuid4().hex[:5].upper()}"
@@ -442,17 +504,45 @@ def actividades(request):
             contacto_telefono=telefono or None,
             subtipo_atencion=subtipo_obj,
             hito=hito_obj,
-            trimestre=trimestre_obj,
-            es_usuario_delegado=es_usuario_delegado,
+            trimestre=trimestre_obj or (asig_obj.trimestre if asig_obj else None),
+            es_usuario_delegado=False,
             fotografia=fotografia,
-            meta_relacionada=meta_obj,
+            meta_relacionada=None,
             asignacion_meta=asig_obj,
         )
 
         compromiso_existente_id = (request.POST.get("compromiso_existente_id") or "").strip()
         compromiso_seguimiento_extra = None
+        comp_existente = None
 
-        if request.POST.get("crear_compromiso") == "on":
+        if compromiso_existente_id.isdigit():
+            comp_existente = (
+                Compromiso.objects.filter(
+                    pk=int(compromiso_existente_id),
+                    responsable=request.user,
+                )
+                .exclude(estado__in=["Completado", "Rechazado"])
+                .first()
+            )
+
+        if comp_existente and not _compromiso_esta_bloqueado(comp_existente):
+            ev_previa = Evidencia.objects.filter(compromiso_vinculado=comp_existente).first()
+            if ev_previa is None:
+                nueva_evidencia.compromiso_vinculado = comp_existente
+            elif ev_previa.estado == "Rechazada":
+                ev_previa.compromiso_vinculado = None
+                ev_previa.save(update_fields=["compromiso_vinculado"])
+                nueva_evidencia.compromiso_vinculado = comp_existente
+            elif es_tarea_autogestionada(comp_existente):
+                messages.warning(
+                    request,
+                    f"La tarea autoasignada {comp_existente.codigo} ya tiene una evidencia pendiente en verificación "
+                    f"({ev_previa.codigo}). Puedes editarla desde Mis Evidencias.",
+                )
+                return redirect("principal:evidencias")
+            else:
+                compromiso_seguimiento_extra = comp_existente
+        elif request.POST.get("crear_compromiso") == "on":
             id_delegacion = request.POST.get("territorio")
             delegacion = (
                 Delegacion.objects.filter(pk=id_delegacion).first()
@@ -493,20 +583,6 @@ def actividades(request):
                 fecha_limite=fecha_lim,
             )
             nueva_evidencia.compromiso_vinculado = nuevo_compromiso
-        elif compromiso_existente_id.isdigit():
-            comp_existente = (
-                Compromiso.objects.filter(
-                    pk=int(compromiso_existente_id),
-                    responsable=request.user,
-                )
-                .exclude(estado__in=["Completado", "Rechazado"])
-                .first()
-            )
-            if comp_existente and not _compromiso_esta_bloqueado(comp_existente):
-                if not Evidencia.objects.filter(compromiso_vinculado=comp_existente).exists():
-                    nueva_evidencia.compromiso_vinculado = comp_existente
-                else:
-                    compromiso_seguimiento_extra = comp_existente
 
         nueva_evidencia.save()
 
@@ -527,20 +603,11 @@ def actividades(request):
             messages.success(request, f"Evidencia {codigo_evi} registrada correctamente y enviada a verificación.")
         return redirect("principal:evidencias")
 
-    if perfil and perfil.cargo:
-        metas_reales = Meta.objects.filter(vigente=True, cargo=perfil.cargo)
-        if not metas_reales.exists():
-            metas_reales = Meta.objects.filter(vigente=True)
-    else:
-        metas_reales = Meta.objects.filter(vigente=True)
-
-    asignaciones_qs = AsignacionMeta.objects.filter(funcionario=request.user).select_related(
-        "catalogo_meta", "trimestre"
+    asignaciones_qs = obtener_asignaciones_meta_activas(
+        request.user,
+        trimestre=trimestre_activo,
+        hoy=hoy,
     )
-    if trimestre_actual:
-        asignaciones_trim = asignaciones_qs.filter(trimestre=trimestre_actual)
-        if asignaciones_trim.exists():
-            asignaciones_qs = asignaciones_trim
 
     funcionarios_disponibles = (
         User.objects.filter(is_active=True, groups__name="Funcionario")
@@ -551,7 +618,7 @@ def actividades(request):
     compromisos_abiertos_qs = (
         Compromiso.objects.filter(responsable=request.user)
         .exclude(estado__in=["Completado", "Rechazado"])
-        .select_related("territorio", "sector", "vecino")
+        .select_related("territorio", "sector", "vecino", "creado_por")
         .order_by("fecha_limite", "-fecha")
     )
     compromisos_abiertos_usuario = [
@@ -599,7 +666,6 @@ def actividades(request):
             "territorios": Territorio.objects.filter(activo=True).select_related("delegacion"),
             "subtipos_atencion": SubtipoAtencion.objects.filter(activo=True).select_related("tipo_atencion"),
             "hitos_activos": Hito.objects.exclude(estado="Suspendido").select_related("territorio"),
-            "metas_reales": metas_reales,
             "asignaciones_meta": asignaciones_qs,
             "funcionarios_disponibles": funcionarios_disponibles,
             "actividades_hoy": contar_actividades_del_dia(request.user, hoy),
@@ -689,6 +755,11 @@ def agenda(request):
     es_admin = usuario_tiene_rol(request.user, "Administrador") or request.user.is_superuser
     es_vista_global = es_admin or es_coordinador
     puede_resolver_tubo = es_delegado or es_admin
+    es_solo_lectura_cartas = es_coordinador or es_admin
+    puede_gestionar_cartas = (
+        usuario_tiene_rol(request.user, "Funcionario", "Delegado")
+        and not es_solo_lectura_cartas
+    )
     delegacion_usuario = perfil.delegacion if (perfil and not es_vista_global) else None
 
     if request.method == "POST":
@@ -915,7 +986,7 @@ def agenda(request):
 
 
     compromisos_qs = (
-        Compromiso.objects.filter(fecha__range=(fecha_desde, fecha_hasta))
+        Compromiso.objects.filter(fecha__range=(fecha_desde, fecha_hasta), en_tubo=True)
         .select_related("territorio", "sector", "vecino", "responsable", "creado_por", "evidencia_origen")
         .prefetch_related("observaciones__autor", "gestiones_sociales_origen")
         .order_by("-fecha", "-id")
@@ -1026,7 +1097,12 @@ def agenda(request):
     for carta in cartas_lista:
         es_dueno_carta = carta.responsable_id == request.user.id or carta.creado_por_id == request.user.id
         carta.es_dueno_ui = es_dueno_carta
-        carta.puede_editar_ui = (not carta.esta_bloqueada) and (not trimestre_cerrado_agenda) and (es_dueno_carta or puede_resolver_tubo)
+        carta.puede_editar_ui = (
+            puede_gestionar_cartas
+            and (not carta.esta_bloqueada)
+            and (not trimestre_cerrado_agenda)
+            and (es_dueno_carta or es_delegado)
+        )
 
     funcionarios_qs = User.objects.filter(is_active=True).select_related("perfil__delegacion").order_by("first_name", "username")
     if delegacion_usuario:
@@ -1087,12 +1163,13 @@ def agenda(request):
             "tiene_filtros_activos": tiene_filtros_activos,
             "puede_resolver_tubo": puede_resolver_tubo,
             "puede_reasignar_tubo": puede_resolver_tubo,
+            "puede_gestionar_cartas": puede_gestionar_cartas,
             "organizaciones_activas": JuntaVecinos.objects.filter(activa=True).select_related("territorio").order_by("nombre"),
         },
     )
 
 
-@requiere_roles("Funcionario", "Delegado", "Coordinador", "Administrador")
+@requiere_roles("Funcionario", "Delegado")
 @transaction.atomic
 def crear_carta(request):
     """Registra una nueva carta en el Tubo de Cartas de Oficina de Partes."""
@@ -1101,12 +1178,10 @@ def crear_carta(request):
 
     hoy = timezone.localdate()
     perfil = getattr(request.user, "perfil", None)
-    es_admin = usuario_tiene_rol(request.user, "Administrador") or request.user.is_superuser
-    es_vista_global = es_admin or usuario_tiene_rol(request.user, "Coordinador")
-    puede_resolver = usuario_tiene_rol(request.user, "Delegado") or es_admin
+    puede_resolver = usuario_tiene_rol(request.user, "Delegado")
     delegacion_id = (request.POST.get("delegacion_id") or "").strip()
 
-    if es_vista_global and delegacion_id.isdigit():
+    if request.user.is_superuser and delegacion_id.isdigit():
         delegacion = Delegacion.objects.filter(pk=int(delegacion_id)).first()
     else:
         delegacion = perfil.delegacion if perfil else Delegacion.objects.first()
@@ -1165,7 +1240,7 @@ def crear_carta(request):
     return redirect(f"{reverse('principal:agenda')}?tab=cartas")
 
 
-@requiere_roles("Funcionario", "Delegado", "Coordinador", "Administrador")
+@requiere_roles("Funcionario", "Delegado")
 @transaction.atomic
 def editar_carta(request):
     """Edita una carta existente validando delegación, propiedad e inmutabilidad."""
@@ -1176,10 +1251,8 @@ def editar_carta(request):
     carta = get_object_or_404(CartaOficinaPartes, pk=carta_id)
 
     perfil = getattr(request.user, "perfil", None)
-    es_admin = usuario_tiene_rol(request.user, "Administrador") or request.user.is_superuser
-    es_vista_global = es_admin or usuario_tiene_rol(request.user, "Coordinador")
-    puede_resolver = usuario_tiene_rol(request.user, "Delegado") or es_admin
-    if perfil and not es_vista_global and carta.delegacion_id != perfil.delegacion_id:
+    puede_resolver = usuario_tiene_rol(request.user, "Delegado")
+    if perfil and not request.user.is_superuser and carta.delegacion_id != perfil.delegacion_id:
         raise PermissionDenied("No tienes permiso para modificar cartas de otra delegación.")
 
     es_dueno = carta.responsable_id == request.user.id or carta.creado_por_id == request.user.id
@@ -1194,7 +1267,7 @@ def editar_carta(request):
     if nuevo_estado not in {"En proceso", "Aprobada", "Finalizada", "No aplica"}:
         nuevo_estado = carta.estado
     if not puede_resolver and nuevo_estado == "Aprobada":
-        messages.error(request, "Solo un Delegado o Administrador puede marcar una carta como Aprobada.")
+        messages.error(request, "Solo un Delegado puede marcar una carta como Aprobada.")
         return redirect(f"{reverse('principal:agenda')}?tab=cartas")
 
     carta.numero_carta = (request.POST.get("numero_carta") or "").strip()
@@ -1240,7 +1313,6 @@ def evidencias(request):
         contacto = (request.POST.get("contacto_nombre") or "").strip()
         telefono = (request.POST.get("contacto_telefono") or "").strip()
         subtipo_id = (request.POST.get("subtipo_atencion_id") or "").strip() or None
-        es_delegado = request.POST.get("es_usuario_delegado") == "on"
         nueva_foto = request.FILES.get("fotografia")
 
         if not (solicitud and accion_txt):
@@ -1268,7 +1340,6 @@ def evidencias(request):
             if subtipo_id
             else None
         )
-        evidencia.es_usuario_delegado = es_delegado
         evidencia.estado = "Pendiente"
         evidencia.save()
 
@@ -1354,19 +1425,15 @@ def equipo(request):
     if es_vista_global:
         if filtro_deleg.isdigit():
             delegacion_obj = Delegacion.objects.filter(pk=int(filtro_deleg), activa=True).first()
-    elif perfil_actual and perfil_actual.delegacion:
+    elif perfil_actual and perfil_actual.delegacion_id:
         delegacion_obj = perfil_actual.delegacion
 
-    funcionarios_qs = (
-        User.objects.filter(is_active=True, groups__name="Funcionario")
-        .select_related("perfil__cargo", "perfil__delegacion")
-        .order_by("first_name", "last_name", "username")
-        .distinct()
-    )
     if delegacion_obj:
-        funcionarios_qs = funcionarios_qs.filter(perfil__delegacion=delegacion_obj)
-    elif not es_vista_global:
-        funcionarios_qs = funcionarios_qs.none()
+        funcionarios_qs = _funcionarios_activos_queryset(delegacion_obj)
+    elif es_vista_global:
+        funcionarios_qs = _funcionarios_activos_queryset()
+    else:
+        funcionarios_qs = User.objects.none()
 
     resumen = calcular_resumen_equipo(
         funcionarios_qs=funcionarios_qs,
@@ -1573,11 +1640,13 @@ def verificacion(request):
     )
 
     if delegacion_del_id:
-        evidencias_qs = evidencias_qs.filter(funcionario__perfil__delegacion_id=delegacion_del_id)
+        evidencias_qs = evidencias_qs.filter(
+            funcionario__perfil__delegacion_id=delegacion_del_id
+        ).distinct()
         gestiones_qs = gestiones_qs.filter(
             Q(caso__delegacion_id=delegacion_del_id)
             | Q(caso__funcionario__perfil__delegacion_id=delegacion_del_id)
-        )
+        ).distinct()
     elif not request.user.is_superuser:
         evidencias_qs = evidencias_qs.none()
         gestiones_qs = gestiones_qs.none()
@@ -1816,7 +1885,16 @@ def crear_usuario(request):
     else:
         form = UsuarioCRUDForm()
     
-    return renderizar(request, "principal/crud_usuarios_form.html", {"form": form, "accion": "Crear", "pagina": "administracion"})
+    return renderizar(
+        request,
+        "principal/crud_usuarios_form.html",
+        {
+            "form": form,
+            "accion": "Crear",
+            "pagina": "administracion",
+            "cargos_por_rol": form.mapa_cargos_por_rol(),
+        },
+    )
 
 @requiere_roles("Administrador")
 @transaction.atomic
@@ -1852,7 +1930,16 @@ def editar_usuario(request, usuario_id):
     else:
         form = UsuarioCRUDForm(instance=usuario, initial=datos_iniciales)
 
-    return renderizar(request, "principal/crud_usuarios_form.html", {"form": form, "accion": "Editar", "pagina": "administracion"})
+    return renderizar(
+        request,
+        "principal/crud_usuarios_form.html",
+        {
+            "form": form,
+            "accion": "Editar",
+            "pagina": "administracion",
+            "cargos_por_rol": form.mapa_cargos_por_rol(),
+        },
+    )
 
 @requiere_roles("Administrador")
 def desactivar_usuario(request, usuario_id):
@@ -1906,8 +1993,7 @@ def panel(request):
         modulo_principal_url = reverse("principal:equipo")
         modulo_principal_label = "Ir a Resumen de Equipo"
     else:
-        perfil_usr = getattr(request.user, "perfil", None)
-        if perfil_usr and perfil_usr.cargo and "social" in perfil_usr.cargo.nombre.lower():
+        if usuario_es_area_social(request.user):
             modulo_principal_url = reverse("principal:area_social")
             modulo_principal_label = "Ir a Área Social"
         else:
@@ -2068,6 +2154,10 @@ def crear_tarea_propia(request):
 
 def _derivar_caso_a_agenda(request, caso, fecha_prog):
     """Helper interno para derivar una gestión social a la Agenda Colectiva (Tubo)."""
+    if not usuario_es_area_social(request.user):
+        raise PermissionDenied(
+            "Solo usuarios con rol Funcionario y cargo de Área Social pueden derivar casos sociales."
+        )
     perfil = getattr(request.user, "perfil", None)
     delegacion = (
         caso.delegacion
@@ -2105,11 +2195,17 @@ def _derivar_caso_a_agenda(request, caso, fecha_prog):
 @requiere_roles("Funcionario", "Delegado")
 def area_social(request):
     """Renderiza la lista de casos sociales con su historial independiente de gestiones."""
+    es_funcionario_social = usuario_es_area_social(request.user)
+    es_delegado = usuario_tiene_rol(request.user, "Delegado")
+    if not (es_funcionario_social or es_delegado):
+        raise PermissionDenied(
+            "Solo funcionarios de Área Social o Delegados en supervisión pueden acceder a Casos Sociales."
+        )
+
     hoy = timezone.localdate()
     inicio_periodo_soc, fin_periodo_soc = _rango_periodo_activo(request)
     trimestre_sel_soc = resolver_trimestre_periodo(inicio_periodo_soc, fin_periodo_soc)
     trimestre_cerrado_soc = bool(trimestre_sel_soc and trimestre_sel_soc.cerrado)
-    es_delegado = usuario_tiene_rol(request.user, "Delegado")
     es_admin = request.user.is_superuser
     perfil_actual = getattr(request.user, "perfil", None)
     casos_qs = CasoSocial.objects.prefetch_related("gestiones__subtipo_atencion").all()
@@ -2170,12 +2266,18 @@ def area_social(request):
                     "derivar_agenda": g.derivar_agenda,
                     "fecha_registro": g.fecha_registro,
                     "esta_aprobada": esta_aprobada,
-                    # Regla estricta: un registro aprobado NO permite modificaciones ni siquiera por Delegado
-                    "puede_editar": (not esta_aprobada) and (not trimestre_cerrado_soc) and (es_dueno or es_delegado),
+                    # Regla estricta: solo el Funcionario de Área Social dueño puede editar gestiones no aprobadas
+                    "puede_editar": (
+                        es_funcionario_social
+                        and es_dueno
+                        and (not esta_aprobada)
+                        and (not trimestre_cerrado_soc)
+                    ),
                     "motivos_sin_puntaje": motivos_sin_puntaje_gestion(g),
                 }
             )
 
+        puede_editar_caso = es_funcionario_social and es_dueno and (not trimestre_cerrado_soc)
         casos_calculados.append(
             {
                 "id": caso.id,
@@ -2187,10 +2289,10 @@ def area_social(request):
                 "tipo_atencion": tipo_atencion,
                 "gestiones_realizadas": len(gestiones),
                 "gestiones_maximas": 3,
-                "puede_agregar_gestion": (not trimestre_cerrado_soc) and len(gestiones) < 3 and (es_dueno or es_delegado),
+                "puede_agregar_gestion": puede_editar_caso and len(gestiones) < 3,
                 "siguiente_numero": len(gestiones) + 1,
                 "gestiones": gestiones_detalle,
-                "es_dueno_o_delegado": (not trimestre_cerrado_soc) and (es_dueno or es_delegado),
+                "puede_editar_ciudadano": puede_editar_caso,
             }
         )
 
@@ -2203,6 +2305,7 @@ def area_social(request):
             "pagina": "area_social",
             "casos": casos_calculados,
             "es_delegado": es_delegado,
+            "puede_gestionar_social": es_funcionario_social,
             "filtro_fecha": filtro_fecha,
             "filtro_tipo": filtro_tipo,
             "busqueda": busqueda,
@@ -2215,10 +2318,10 @@ def area_social(request):
     )
 
 
-@requiere_roles("Funcionario", "Delegado")
+@requiere_area_social
 @transaction.atomic
 def crear_caso_social(request):
-    """Crea un Caso Nuevo y su primera Gestión aplicando las reglas del cliente."""
+    """Crea un Caso Nuevo y su primera Gestión (exclusivo para Funcionarios de Área Social)."""
     if request.method == "POST":
         hoy = timezone.localdate()
         rut_raw = (request.POST.get("rut") or "").strip()
@@ -2227,7 +2330,6 @@ def crear_caso_social(request):
         telefono = (request.POST.get("telefono") or "").strip()
         fecha_ejec_str = (request.POST.get("fecha_ejecucion") or "").strip()
         archivo = request.FILES.get("imagen_verificacion")
-        es_delegado = usuario_tiene_rol(request.user, "Delegado")
 
         try:
             fecha_ejec = date.fromisoformat(fecha_ejec_str) if fecha_ejec_str else hoy
@@ -2270,13 +2372,6 @@ def crear_caso_social(request):
         fecha_prog = request.POST.get("fecha_programada") or None
         derivar_agenda = request.POST.get("derivar_agenda") == "True"
 
-        validacion = "Pendiente"
-        if es_delegado and request.POST.get("validacion"):
-            try:
-                validacion = validar_estado_verificacion(request.POST.get("validacion"))
-            except ValidationError:
-                validacion = "Pendiente"
-
         compromiso_obj = _derivar_caso_a_agenda(request, caso, fecha_prog) if derivar_agenda else None
 
         gestion = GestionSocial.objects.create(
@@ -2290,29 +2385,11 @@ def crear_caso_social(request):
             detalle_accion=(request.POST.get("detalle_accion") or "").strip(),
             evidencia_codigo=(request.POST.get("evidencia") or "").strip() or f"{caso.codigo}-G{caso.gestiones.count() + 1}",
             imagen_verificacion=archivo,
-            validacion=validacion,
+            validacion="Pendiente",
             requiere_terreno=(request.POST.get("requiere_terreno") == "True"),
             derivar_agenda=derivar_agenda,
             compromiso_derivado=compromiso_obj,
         )
-
-        if es_delegado and gestion.validacion != "Pendiente":
-            registrar_auditoria(
-                usuario=request.user,
-                accion="VALIDACION",
-                entidad="GestionSocial",
-                objeto_id=gestion.evidencia_codigo or gestion.id,
-                valor_anterior={"validacion": "Pendiente"},
-                valor_nuevo={"validacion": gestion.validacion},
-                observacion="Validación directa al crear caso social.",
-            )
-
-        if es_registro_aprobado(gestion.validacion) and gestion.compromiso_derivado:
-            _sincronizar_compromiso_por_aprobacion(
-                compromiso=gestion.compromiso_derivado,
-                actor=request.user,
-                origen_label=f"Gestión Social {gestion.evidencia_codigo or f'#{gestion.id}'}",
-            )
 
         motivos = motivos_sin_puntaje_gestion(gestion)
         if motivos:
@@ -2327,11 +2404,11 @@ def crear_caso_social(request):
     return redirect("principal:area_social")
 
 
-@requiere_roles("Funcionario", "Delegado")
+@requiere_area_social
 @transaction.atomic
 def editar_caso_social(request):
     """
-    Maneja 3 operaciones explícitas desde el modal del expediente:
+    Maneja 3 operaciones explícitas desde el modal del expediente (exclusivo para Área Social):
     - actualizar_ciudadano: modifica teléfono del caso.
     - actualizar_gestion: corrige una gestión existente (siempre bloqueada si está Aprobada).
     - agregar_gestion: registra la 2ª o 3ª gestión validando límite diario y semana abierta.
@@ -2342,14 +2419,13 @@ def editar_caso_social(request):
     hoy = timezone.localdate()
     caso_id = request.POST.get("caso_id")
     modo = request.POST.get("modo", "agregar_gestion")
-    es_delegado = usuario_tiene_rol(request.user, "Delegado")
 
     caso = CasoSocial.objects.filter(id=caso_id).first()
     if not caso:
         messages.error(request, "El caso especificado no existe.")
         return redirect("principal:area_social")
 
-    if not es_delegado and caso.funcionario_id != request.user.id:
+    if caso.funcionario_id != request.user.id:
         messages.error(request, "Solo puedes modificar expedientes creados por ti.")
         return redirect("principal:area_social")
 
@@ -2403,52 +2479,12 @@ def editar_caso_social(request):
         gestion.evidencia_codigo = (request.POST.get("evidencia") or "").strip()
         gestion.requiere_terreno = request.POST.get("requiere_terreno") == "True"
         gestion.derivar_agenda = derivar_ahora
-
-        validacion_anterior = gestion.validacion
-        if es_delegado and request.POST.get("validacion"):
-            try:
-                gestion.validacion = validar_estado_verificacion(request.POST.get("validacion"))
-                gestion.revisor = request.user
-                gestion.fecha_revision = timezone.now()
-            except ValidationError as exc:
-                messages.error(request, " ".join(exc.messages))
-                return redirect("principal:area_social")
-        elif not es_delegado:
-            gestion.validacion = "Pendiente"
+        gestion.validacion = "Pendiente"
 
         if derivar_ahora and not estaba_derivada and not gestion.compromiso_derivado_id:
             gestion.compromiso_derivado = _derivar_caso_a_agenda(request, caso, fecha_prog)
 
         gestion.save()
-        if es_delegado and validacion_anterior != gestion.validacion:
-            registrar_auditoria(
-                usuario=request.user,
-                accion="VALIDACION",
-                entidad="GestionSocial",
-                objeto_id=gestion.evidencia_codigo or gestion.id,
-                valor_anterior={"validacion": validacion_anterior},
-                valor_nuevo={"validacion": gestion.validacion},
-                observacion="Actualización de estado de gestión social.",
-            )
-        if es_delegado and gestion.validacion != "Pendiente":
-            registrar_auditoria(
-                usuario=request.user,
-                accion="VALIDACION",
-                entidad="GestionSocial",
-                objeto_id=gestion.evidencia_codigo or gestion.id,
-                valor_anterior={"validacion": "Pendiente"},
-                valor_nuevo={"validacion": gestion.validacion},
-                observacion="Validación directa al crear caso social.",
-            )
-
-        if es_registro_aprobado(gestion.validacion) and gestion.compromiso_derivado:
-            _sincronizar_compromiso_por_aprobacion(
-                compromiso=gestion.compromiso_derivado,
-                actor=request.user,
-                origen_label=f"Gestión Social {gestion.evidencia_codigo or f'#{gestion.id}'}",
-                observacion=gestion.observacion_revision,
-                fecha_revision=gestion.fecha_revision,
-            )
         messages.success(request, "Gestión actualizada correctamente.")
         return redirect("principal:area_social")
 
@@ -2623,12 +2659,15 @@ def asignar_tareas(request):
     if request.method == "POST":
         accion = request.POST.get("accion", "crear")
         funcionario_id = request.POST.get("funcionario_id")
-        territorio_id = request.POST.get("territorio_id") or None
+        territorio_id = (request.POST.get("territorio_id") or "").strip() or None
         titulo = request.POST.get("titulo", "").strip()
         descripcion = request.POST.get("descripcion", "").strip()
         prioridad = request.POST.get("prioridad", "Media")
         fecha_limite_str = request.POST.get("fecha_limite", "").strip()
-        ingresa_al_tubo = request.POST.get("ingresa_al_tubo") == "1"
+        en_tubo_raw = request.POST.get("en_tubo")
+        if en_tubo_raw is None:
+            en_tubo_raw = request.POST.get("ingresa_al_tubo")
+        en_tubo = str(en_tubo_raw or "").strip().lower() in {"1", "true", "on", "si", "sí"}
 
         if prioridad not in {"Baja", "Media", "Alta", "Urgente"}:
             prioridad = "Media"
@@ -2637,8 +2676,11 @@ def asignar_tareas(request):
             messages.error(request, "Completa el funcionario y el título de la tarea.")
             return redirect("principal:asignar_tareas")
 
-        responsable = get_object_or_404(User.objects.select_related("perfil"), pk=funcionario_id, is_active=True)
-        sector = Territorio.objects.filter(pk=territorio_id).first() if territorio_id else None
+        responsable = get_object_or_404(
+            User.objects.select_related("perfil__delegacion", "perfil__territorio"),
+            pk=funcionario_id,
+            is_active=True,
+        )
 
         perfil_resp = getattr(responsable, "perfil", None)
         if not es_admin:
@@ -2653,11 +2695,47 @@ def asignar_tareas(request):
         if delegacion is None:
             delegacion = Delegacion.objects.create(nombre="Casa Central")
 
+        sector = None
+        if territorio_id is not None:
+            if not territorio_id.isdigit():
+                messages.error(request, "El territorio seleccionado no es válido.")
+                return redirect("principal:asignar_tareas")
+            sector = Territorio.objects.filter(pk=int(territorio_id)).first()
+            if sector is None:
+                messages.error(request, "El territorio seleccionado no existe.")
+                return redirect("principal:asignar_tareas")
+            if not sector.activo and accion != "editar":
+                messages.error(request, "El territorio seleccionado no se encuentra activo.")
+                return redirect("principal:asignar_tareas")
+            delegacion_objetivo_id = (
+                perfil_resp.delegacion_id
+                if (perfil_resp and perfil_resp.delegacion_id)
+                else (delegacion.id if delegacion else None)
+            )
+            if delegacion_objetivo_id and sector.delegacion_id != delegacion_objetivo_id:
+                messages.error(
+                    request,
+                    "El territorio seleccionado no pertenece a la delegación del funcionario asignado.",
+                )
+                return redirect("principal:asignar_tareas")
+
         if accion == "editar":
             tarea_id = request.POST.get("tarea_id")
-            compromiso = get_object_or_404(Compromiso, pk=tarea_id)
-            if not es_admin and delegacion_restringida and compromiso.territorio_id != delegacion_restringida.id:
-                raise PermissionDenied("Solo puedes editar tareas de tu propia delegación.")
+            compromiso = get_object_or_404(Compromiso.objects.select_related("responsable__perfil"), pk=tarea_id)
+            if not es_admin:
+                perfil_resp_actual = getattr(compromiso.responsable, "perfil", None)
+                pertenece_delegacion = bool(
+                    delegacion_restringida
+                    and (
+                        compromiso.territorio_id == delegacion_restringida.id
+                        or (
+                            perfil_resp_actual
+                            and perfil_resp_actual.delegacion_id == delegacion_restringida.id
+                        )
+                    )
+                )
+                if not pertenece_delegacion:
+                    raise PermissionDenied("Solo puedes editar tareas de tu propia delegación.")
             if _compromiso_esta_bloqueado(compromiso):
                 messages.error(request, f"La tarea {compromiso.codigo} ya está cerrada y no permite modificaciones.")
                 return redirect("principal:asignar_tareas")
@@ -2668,6 +2746,10 @@ def asignar_tareas(request):
             compromiso.titulo = titulo[:255]
             compromiso.descripcion = descripcion
             compromiso.prioridad = prioridad
+            if request.POST.get("en_tubo_presente") == "1":
+                compromiso.en_tubo = en_tubo
+                if not compromiso.es_autogestionada:
+                    compromiso.area = "Tubo de trabajo" if en_tubo else "Asignación directa"
             # fecha_limite y plazo son inmutables tras la creación para todos los roles
             compromiso.save()
             messages.success(request, f"Tarea {compromiso.codigo} actualizada (la fecha límite original se mantiene fija).")
@@ -2699,9 +2781,11 @@ def asignar_tareas(request):
                 sector=sector,
                 responsable=responsable,
                 creado_por=request.user,
+                trimestre=obtener_trimestre_para_fecha(hoy),
                 estado="Pendiente",
                 prioridad=prioridad,
-                area="Tubo de trabajo" if ingresa_al_tubo else "Asignación directa",
+                en_tubo=en_tubo,
+                area="Tubo de trabajo" if en_tubo else "Asignación directa",
                 solicitante=solicitante,
                 fecha=hoy,
                 plazo=plazo_txt,
@@ -2719,7 +2803,10 @@ def asignar_tareas(request):
         .order_by("-fecha", "-id")
     )
     if delegacion_restringida:
-        base_qs = base_qs.filter(territorio=delegacion_restringida)
+        base_qs = base_qs.filter(
+            Q(territorio=delegacion_restringida)
+            | Q(responsable__perfil__delegacion=delegacion_restringida)
+        ).distinct()
     elif not es_admin:
         base_qs = base_qs.none()
 
@@ -2777,30 +2864,59 @@ def asignar_tareas(request):
                 "fecha_limite": c.fecha_limite or c.fecha,
                 "esta_vencida": esta_vencida,
                 "estado": estado_ui,
+                "en_tubo": c.en_tubo,
                 "es_autogestionada": c.es_autogestionada,
             }
         )
 
-    usuarios_qs = User.objects.filter(is_active=True, groups__name="Funcionario").select_related("perfil__cargo").distinct()
     if delegacion_restringida:
-        usuarios_qs = usuarios_qs.filter(perfil__delegacion=delegacion_restringida)
-    elif not es_admin:
-        usuarios_qs = usuarios_qs.none()
-    elif not usuarios_qs.exists():
-        usuarios_qs = User.objects.filter(is_active=True).select_related("perfil__cargo")
+        usuarios_qs = _funcionarios_activos_queryset(delegacion_restringida)
+    elif es_admin:
+        usuarios_qs = _funcionarios_activos_queryset()
+        if not usuarios_qs.exists():
+            usuarios_qs = (
+                User.objects.filter(is_active=True)
+                .select_related("perfil__cargo", "perfil__delegacion", "perfil__territorio")
+                .order_by("first_name", "last_name", "username")
+            )
+    else:
+        usuarios_qs = User.objects.none()
 
-    funcionarios = [
-        {
-            "id": u.id,
-            "nombre": u.get_full_name().strip() or u.get_username(),
-            "cargo": u.perfil.cargo.nombre if hasattr(u, "perfil") and u.perfil.cargo else "Sin cargo",
-        }
-        for u in usuarios_qs.order_by("first_name", "username")
-    ]
-
-    territorios_qs = Territorio.objects.all().order_by("nombre")
+    territorios_qs = Territorio.objects.filter(activo=True).select_related("delegacion").order_by("nombre")
     if delegacion_restringida:
         territorios_qs = territorios_qs.filter(delegacion=delegacion_restringida)
+
+    territorios_lista = list(territorios_qs)
+    primer_territorio_por_delegacion = {}
+    for terr in territorios_lista:
+        primer_territorio_por_delegacion.setdefault(terr.delegacion_id, terr.id)
+
+    funcionarios = []
+    for u in usuarios_qs:
+        perfil_u = getattr(u, "perfil", None)
+        deleg_id = perfil_u.delegacion_id if (perfil_u and perfil_u.delegacion_id) else None
+        deleg_nombre = perfil_u.delegacion.nombre if (perfil_u and perfil_u.delegacion) else ""
+        terr_id = None
+        if (
+            perfil_u
+            and perfil_u.territorio_id
+            and perfil_u.territorio
+            and perfil_u.territorio.activo
+            and (not deleg_id or perfil_u.territorio.delegacion_id == deleg_id)
+        ):
+            terr_id = perfil_u.territorio_id
+        elif deleg_id:
+            terr_id = primer_territorio_por_delegacion.get(deleg_id)
+        funcionarios.append(
+            {
+                "id": u.id,
+                "nombre": u.get_full_name().strip() or u.get_username(),
+                "cargo": perfil_u.cargo.nombre if (perfil_u and perfil_u.cargo) else "Sin cargo",
+                "delegacion_id": deleg_id,
+                "delegacion_nombre": deleg_nombre,
+                "territorio_id": terr_id,
+            }
+        )
 
     return renderizar(
         request,
@@ -2810,7 +2926,7 @@ def asignar_tareas(request):
             "resumen": resumen,
             "tareas": tareas,
             "funcionarios": funcionarios,
-            "territorios": territorios_qs,
+            "territorios": territorios_lista,
         },
     )
 
@@ -3200,10 +3316,13 @@ def cargar_metas_periodo(request):
                 funcionario__is_active=True,
                 catalogo_meta__activa=True,
             )
-            .select_related("funcionario", "catalogo_meta")
+            .select_related("funcionario__perfil__cargo", "catalogo_meta__cargo_sugerido")
             .order_by("funcionario_id", "catalogo_meta__codigo")
         )
         for am in origen_qs:
+            if not meta_compatible_con_funcionario(am.catalogo_meta, am.funcionario):
+                omitidas += 1
+                continue
             if AsignacionMeta.objects.filter(
                 funcionario=am.funcionario,
                 trimestre=trimestre,
@@ -3236,14 +3355,20 @@ def cargar_metas_periodo(request):
             .distinct()
         )
         metas_activas = list(
-            CatalogoMeta.objects.filter(activa=True, cargo_sugerido__isnull=False).order_by("codigo")
+            CatalogoMeta.objects.filter(activa=True, cargo_sugerido__isnull=False)
+            .select_related("cargo_sugerido")
+            .order_by("codigo")
         )
         metas_por_cargo = {}
         for m in metas_activas:
             metas_por_cargo.setdefault(m.cargo_sugerido_id, []).append(m)
 
         for func in funcionarios:
-            metas_cargo = metas_por_cargo.get(func.perfil.cargo_id, [])
+            metas_cargo = [
+                m
+                for m in metas_por_cargo.get(func.perfil.cargo_id, [])
+                if meta_compatible_con_funcionario(m, func)
+            ]
             if not metas_cargo:
                 continue
 
@@ -3332,14 +3457,7 @@ def exportar_informe_equipo(request):
             raise PermissionDenied("Tu perfil de Delegado no tiene una delegación asignada.")
         delegacion_obj = perfil_actual.delegacion
 
-    funcionarios_qs = (
-        User.objects.filter(is_active=True, groups__name="Funcionario")
-        .select_related("perfil__cargo", "perfil__delegacion")
-        .order_by("first_name", "last_name", "username")
-        .distinct()
-    )
-    if delegacion_obj:
-        funcionarios_qs = funcionarios_qs.filter(perfil__delegacion=delegacion_obj)
+    funcionarios_qs = _funcionarios_activos_queryset(delegacion_obj)
 
     filtro_func = (request.GET.get("funcionario_id") or "").strip()
     funcionario_obj = None

@@ -15,7 +15,11 @@ from django.utils import timezone
 
 from principal import urls as principal_urls
 from principal import views
-from principal.forms import AsignacionMetaForm, ROLES_BASE_SISTEMA, RolForm
+from principal.delegaciones_canonicas import (
+    DELEGACIONES_CANONICAS,
+    unificar_delegaciones_canonicas,
+)
+from principal.forms import AsignacionMetaForm, DelegacionForm, ROLES_BASE_SISTEMA, RolForm
 from principal.metricas import (
     calcular_avance_esperado_periodo,
     calcular_resumen_equipo,
@@ -36,7 +40,9 @@ from principal.models import (
     Dirigencia,
     Evidencia,
     GestionSocial,
+    Hito,
     JuntaVecinos,
+    Meta,
     Observacion,
     PerfilUsuario,
     RegistroAuditoria,
@@ -116,6 +122,14 @@ class BaseSGRTestCase(TestCase):
             es_area_social=False,
             meta_minima_porcentaje=80,
             activo=True,
+        )
+        self.cargo_delegado, _ = Cargo.objects.get_or_create(
+            nombre="Delegado Territorial",
+            defaults={
+                "es_area_social": False,
+                "meta_minima_porcentaje": 80,
+                "activo": True,
+            },
         )
 
         self.func1 = self._crear_usuario("11.111.111-1", "func1@laserena.cl", self.g_func, self.deleg_a)
@@ -273,22 +287,66 @@ class ReglasNegocioYVerificacionTests(BaseSGRTestCase):
             activo=True,
         )
 
-    def test_regla_1_usuario_delegado_no_contabiliza(self):
-        ev = Evidencia.objects.create(
-            codigo="EVI-R1",
+    def test_regla_1_tarea_delegado_contabiliza_y_autoasignada_no_contabiliza(self):
+        tarea_delegado = Compromiso.objects.create(
+            codigo="TAR-R1-DEL",
+            titulo="Gestión territorial asignada por Delegado",
+            territorio=self.deleg_a,
+            sector=self.terr_a,
+            responsable=self.func1,
+            creado_por=self.sup_a,
+            estado="Pendiente",
+            area="Asignación directa",
+            solicitante="Delegado Municipal",
+            fecha=self.hoy,
+            plazo="5 días",
+            fecha_limite=self.hoy + timedelta(days=5),
+        )
+        ev_del = Evidencia.objects.create(
+            codigo="EVI-R1-DEL",
             funcionario=self.func1,
             estado="Aprobada",
             fecha_registro=self.hoy,
             item_medir="Atención",
-            solicitud="Solicitud interna del delegado",
-            accion="Gestión interna",
-            contacto_nombre="Delegado Municipal",
+            solicitud="Gestión de tarea asignada por delegado",
+            accion="Ejecución completa en terreno",
+            contacto_nombre="Vecino Beneficiado",
             contacto_telefono="+56911111111",
             subtipo_atencion=self.subtipo_normal,
-            es_usuario_delegado=True,
+            compromiso_vinculado=tarea_delegado,
         )
-        self.assertEqual(ev.puntaje_valido, 0)
-        self.assertTrue(motivos_sin_puntaje_evidencia(ev))
+        self.assertEqual(ev_del.puntaje_valido, 1)
+        self.assertEqual(motivos_sin_puntaje_evidencia(ev_del), [])
+
+        tarea_auto = Compromiso.objects.create(
+            codigo="AUTO-R1-PROP",
+            titulo="Tarea autoasignada por el funcionario",
+            territorio=self.deleg_a,
+            sector=self.terr_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Pendiente",
+            area="Tarea autogestionada",
+            solicitante=self.func1.get_full_name() or self.func1.username,
+            fecha=self.hoy,
+            plazo="5 días",
+            fecha_limite=self.hoy + timedelta(days=5),
+        )
+        ev_auto = Evidencia.objects.create(
+            codigo="EVI-R1-AUTO",
+            funcionario=self.func1,
+            estado="Aprobada",
+            fecha_registro=self.hoy,
+            item_medir="Atención",
+            solicitud="Respaldo de tarea propia",
+            accion="Ejecución interna",
+            contacto_nombre="Vecino Respaldo",
+            contacto_telefono="+56911111112",
+            subtipo_atencion=self.subtipo_normal,
+            compromiso_vinculado=tarea_auto,
+        )
+        self.assertEqual(ev_auto.puntaje_valido, 0)
+        self.assertTrue(motivos_sin_puntaje_evidencia(ev_auto))
 
     def test_regla_2_sin_nombre_o_telefono_no_obtiene_puntaje(self):
         ev = Evidencia.objects.create(
@@ -530,11 +588,13 @@ class TuboYPropiedadTests(BaseSGRTestCase):
         self.assertEqual(comp.plazo, "5 días")
 
     def test_tubo_cartas_creacion_y_propiedad(self):
+        url_agenda_cartas = f"{reverse('principal:agenda')}?tab=cartas"
         url_crear = _url_de_vista(views.crear_carta)
         url_editar = _url_de_vista(views.editar_carta)
 
+        # Funcionario puede crear carta y ver controles de creación/edición sobre su carta
         self.client.force_login(self.func1)
-        self.client.post(
+        resp_crear_func = self.client.post(
             url_crear,
             {
                 "numero_carta": "C-101",
@@ -545,8 +605,15 @@ class TuboYPropiedadTests(BaseSGRTestCase):
                 "para": "Alcaldesa",
             },
         )
+        self.assertEqual(resp_crear_func.status_code, 302)
         carta = CartaOficinaPartes.objects.get(numero_carta="C-101")
         self.assertEqual(carta.responsable, self.func1)
+
+        resp_agenda_func = self.client.get(url_agenda_cartas)
+        self.assertEqual(resp_agenda_func.status_code, 200)
+        self.assertTrue(resp_agenda_func.context["puede_gestionar_cartas"])
+        self.assertContains(resp_agenda_func, "+ Nueva Carta")
+        self.assertContains(resp_agenda_func, "Gestionar")
 
         # Otro funcionario no puede modificar una carta ajena
         self.client.force_login(self.func2)
@@ -555,6 +622,83 @@ class TuboYPropiedadTests(BaseSGRTestCase):
             {"carta_id": carta.id, "actividad_tema": "Editado sin permiso", "estado": "En proceso"},
         )
         self.assertEqual(resp.status_code, 403)
+
+        # Delegado puede crear cartas y gestionar cartas de su delegación
+        self.client.force_login(self.sup_a)
+        resp_crear_del = self.client.post(
+            url_crear,
+            {
+                "numero_carta": "C-102",
+                "remitente": "María Pérez",
+                "actividad_tema": "Coordinación junta de vecinos",
+                "para": "Delegado/a",
+            },
+        )
+        self.assertEqual(resp_crear_del.status_code, 302)
+        self.assertTrue(CartaOficinaPartes.objects.filter(numero_carta="C-102").exists())
+
+        resp_edit_del = self.client.post(
+            url_editar,
+            {
+                "carta_id": carta.id,
+                "numero_carta": "C-101",
+                "actividad_tema": "Solicitud de poda revisada por Delegado",
+                "estado": "En proceso",
+            },
+        )
+        self.assertEqual(resp_edit_del.status_code, 302)
+        carta.refresh_from_db()
+        self.assertEqual(carta.actividad_tema, "Solicitud de poda revisada por Delegado")
+
+        resp_agenda_del = self.client.get(url_agenda_cartas)
+        self.assertEqual(resp_agenda_del.status_code, 200)
+        self.assertTrue(resp_agenda_del.context["puede_gestionar_cartas"])
+        self.assertContains(resp_agenda_del, "+ Nueva Carta")
+        self.assertContains(resp_agenda_del, "Gestionar")
+
+        # Coordinador y Administrador reciben 403 al crear/editar cartas y tienen vista solo lectura en /agenda/
+        for usuario_solo_lectura in (self.coord, self.admin):
+            self.client.force_login(usuario_solo_lectura)
+
+            resp_c_post = self.client.post(
+                url_crear,
+                {
+                    "numero_carta": f"C-NO-{usuario_solo_lectura.id}",
+                    "remitente": "Intento bloqueado",
+                    "actividad_tema": "No debe crearse",
+                },
+            )
+            self.assertEqual(resp_c_post.status_code, 403)
+            self.assertEqual(self.client.get(url_crear).status_code, 403)
+
+            resp_e_post = self.client.post(
+                url_editar,
+                {
+                    "carta_id": carta.id,
+                    "actividad_tema": "Editado por rol solo lectura",
+                    "estado": "Aprobada",
+                },
+            )
+            self.assertEqual(resp_e_post.status_code, 403)
+
+            resp_agenda_ro = self.client.get(url_agenda_cartas)
+            self.assertEqual(resp_agenda_ro.status_code, 200)
+            self.assertFalse(resp_agenda_ro.context["puede_gestionar_cartas"])
+            self.assertContains(resp_agenda_ro, carta.codigo)
+            self.assertNotContains(resp_agenda_ro, "+ Nueva Carta")
+            self.assertNotContains(resp_agenda_ro, 'id="modalNuevaCarta"')
+            self.assertNotContains(resp_agenda_ro, "Gestionar")
+            self.assertNotContains(resp_agenda_ro, "Guardar Cambios")
+            self.assertNotContains(resp_agenda_ro, url_crear)
+            self.assertNotContains(resp_agenda_ro, url_editar)
+            for c_ctx in resp_agenda_ro.context["cartas_reales"]:
+                self.assertFalse(c_ctx.puede_editar_ui)
+
+        # Ninguna carta adicional fue creada ni modificada por Coordinador o Administrador
+        self.assertEqual(CartaOficinaPartes.objects.count(), 2)
+        carta.refresh_from_db()
+        self.assertEqual(carta.actividad_tema, "Solicitud de poda revisada por Delegado")
+        self.assertEqual(carta.estado, "En proceso")
 
 
 class OrganizacionesYCatalogosTests(BaseSGRTestCase):
@@ -1511,7 +1655,7 @@ class Bloque3BrechasMVPYAjustesTests(BaseSGRTestCase):
                 "is_active": "on",
                 "grupo": str(self.g_sup.id),
                 "delegacion": str(self.deleg_a.id),
-                "cargo": str(self.cargo_gestor.id),
+                "cargo": str(self.cargo_delegado.id),
             },
         )
         self.assertTrue(
@@ -1613,12 +1757,20 @@ class Bloque3BrechasMVPYAjustesTests(BaseSGRTestCase):
             contacto_telefono="+56912345678",
             trimestre=self.trimestre_abierto,
         )
+        cargo_social, _ = Cargo.objects.get_or_create(
+            nombre="Trabajador Social",
+            defaults={"es_area_social": True, "meta_minima_porcentaje": 80, "activo": True},
+        )
+        func_social = self._crear_usuario("17.777.777-7", "social_cerr@laserena.cl", self.g_func, self.deleg_a)
+        func_social.perfil.cargo = cargo_social
+        func_social.perfil.save(update_fields=["cargo"])
+
         caso = CasoSocial.objects.create(
             rut="15.555.444-3",
             usuario_nombre="Persona Social",
             telefono="+56988887777",
             delegacion=self.deleg_a,
-            funcionario=self.func1,
+            funcionario=func_social,
         )
         gestion = GestionSocial.objects.create(
             caso=caso,
@@ -1653,8 +1805,8 @@ class Bloque3BrechasMVPYAjustesTests(BaseSGRTestCase):
         self.assertEqual(ev.solicitud, "Solicitud original")
 
         # 2. Funcionario social no puede actualizar gestión en trimestre cerrado
-        self.client.force_login(self.func1)
-        self.client.post(
+        self.client.force_login(func_social)
+        resp_soc_cerr = self.client.post(
             reverse("principal:editar_caso_social"),
             {
                 "caso_id": str(caso.id),
@@ -1665,6 +1817,7 @@ class Bloque3BrechasMVPYAjustesTests(BaseSGRTestCase):
                 "detalle_accion": "Intento editar en cerrado",
             },
         )
+        self.assertEqual(resp_soc_cerr.status_code, 302)
         gestion.refresh_from_db()
         self.assertEqual(gestion.detalle_accion, "Detalle inicial")
 
@@ -2196,13 +2349,25 @@ class MejorasUXYAutomatizacionTests(BaseSGRTestCase):
         self.trimestre_abierto.save(update_fields=["cerrado"])
 
         self.client.force_login(self.func1)
-        for url_name in ("principal:actividades", "principal:agenda", "principal:area_social"):
+        for url_name in ("principal:actividades", "principal:agenda"):
             resp_cerr = self.client.get(reverse(url_name))
             self.assertEqual(resp_cerr.status_code, 200)
             self.assertContains(resp_cerr, "Trimestre cerrado — modo solo lectura")
 
+        cargo_social, _ = Cargo.objects.get_or_create(
+            nombre="Trabajador Social",
+            defaults={"es_area_social": True, "meta_minima_porcentaje": 80, "activo": True},
+        )
+        func_social = self._crear_usuario("18.888.888-8", "social_ux@laserena.cl", self.g_func, self.deleg_a)
+        func_social.perfil.cargo = cargo_social
+        func_social.perfil.save(update_fields=["cargo"])
+        self.client.force_login(func_social)
+        resp_cerr_soc = self.client.get(reverse("principal:area_social"))
+        self.assertEqual(resp_cerr_soc.status_code, 200)
+        self.assertContains(resp_cerr_soc, "Trimestre cerrado — modo solo lectura")
+
         self.client.force_login(self.sup_a)
-        for url_name in ("principal:verificacion", "principal:equipo"):
+        for url_name in ("principal:verificacion", "principal:equipo", "principal:area_social"):
             resp_cerr = self.client.get(reverse(url_name))
             self.assertEqual(resp_cerr.status_code, 200)
             self.assertContains(resp_cerr, "Trimestre cerrado — modo solo lectura")
@@ -2438,3 +2603,1599 @@ class AjustesFinalesGraficosYTareasAutogestionadasTests(BaseSGRTestCase):
         )
         self.assertEqual(res_f2["ev_puntaje_valido"], 0)
         self.assertEqual(res_f2["porcentaje_avance"], 0.0)
+
+
+class CorreccionesQATests(BaseSGRTestCase):
+    """Pruebas de regresión para los 3 errores detectados en la revisión QA."""
+
+    def test_login_acepta_rut_y_correo_sin_bloqueo_email_en_html(self):
+        url_login = reverse("principal:inicio")
+        resp_get = self.client.get(url_login)
+        self.assertEqual(resp_get.status_code, 200)
+        html = resp_get.content.decode("utf-8")
+
+        self.assertIn('type="text"', html)
+        self.assertIn('name="username"', html)
+        self.assertIn('placeholder="Correo institucional o RUT (ej. 11.111.111-1)"', html)
+        self.assertIn('autocomplete="username"', html)
+        self.assertNotIn('type="email" name="username"', html)
+
+        # Login con RUT formateado
+        resp_rut = self.client.post(
+            url_login,
+            {"username": "11.111.111-1", "password": "ClaveSegura123!"},
+        )
+        self.assertEqual(resp_rut.status_code, 302)
+        self.assertEqual(int(self.client.session["_auth_user_id"]), self.func1.id)
+        self.client.logout()
+
+        # Login con RUT sin puntos
+        resp_rut_sin_puntos = self.client.post(
+            url_login,
+            {"username": "11111111-1", "password": "ClaveSegura123!"},
+        )
+        self.assertEqual(resp_rut_sin_puntos.status_code, 302)
+        self.assertEqual(int(self.client.session["_auth_user_id"]), self.func1.id)
+        self.client.logout()
+
+        # Login con correo institucional
+        resp_correo = self.client.post(
+            url_login,
+            {"username": "func1@laserena.cl", "password": "ClaveSegura123!"},
+        )
+        self.assertEqual(resp_correo.status_code, 302)
+        self.assertEqual(int(self.client.session["_auth_user_id"]), self.func1.id)
+
+    def test_formulario_usuario_mensajes_y_obligatoriedad_password_crear_vs_editar(self):
+        self.client.force_login(self.admin)
+
+        # Modo CREAR: contraseña obligatoria y texto de ayuda específico
+        url_crear = reverse("principal:crear_usuario")
+        resp_crear_get = self.client.get(url_crear)
+        self.assertEqual(resp_crear_get.status_code, 200)
+        form_crear = resp_crear_get.context["form"]
+        html_crear = resp_crear_get.content.decode("utf-8")
+
+        self.assertTrue(form_crear.fields["password"].required)
+        self.assertEqual(
+            form_crear.fields["password"].help_text,
+            "Ingresa la contraseña inicial de acceso para el usuario.",
+        )
+        self.assertIn("Ingresa la contraseña inicial de acceso para el usuario.", html_crear)
+        self.assertNotIn("Dejar vacío para mantener", html_crear)
+        self.assertNotIn("en edición dejar vacío", html_crear)
+
+        # Crear sin contraseña debe fallar
+        resp_crear_invalido = self.client.post(
+            url_crear,
+            {
+                "username": "19.876.543-2",
+                "email": "sin.clave@laserena.cl",
+                "first_name": "Sin",
+                "last_name": "Clave",
+                "password": "",
+                "is_active": "on",
+                "grupo": str(self.g_func.id),
+                "delegacion": str(self.deleg_a.id),
+                "cargo": str(self.cargo_gestor.id),
+            },
+        )
+        self.assertEqual(resp_crear_invalido.status_code, 200)
+        self.assertFalse(User.objects.filter(username="19.876.543-2").exists())
+
+        # Modo EDITAR: contraseña opcional y texto de ayuda específico
+        url_editar = reverse("principal:editar_usuario", args=[self.func1.id])
+        resp_editar_get = self.client.get(url_editar)
+        self.assertEqual(resp_editar_get.status_code, 200)
+        form_editar = resp_editar_get.context["form"]
+        html_editar = resp_editar_get.content.decode("utf-8")
+
+        self.assertFalse(form_editar.fields["password"].required)
+        self.assertEqual(
+            form_editar.fields["password"].help_text,
+            "Dejar vacío para mantener la contraseña actual.",
+        )
+        self.assertIn("Dejar vacío para mantener la contraseña actual.", html_editar)
+        self.assertNotIn("Ingresa la contraseña inicial de acceso para el usuario.", html_editar)
+
+        hash_previo = self.func1.password
+        resp_editar_post = self.client.post(
+            url_editar,
+            {
+                "username": self.func1.username,
+                "email": self.func1.email,
+                "first_name": "Func1",
+                "last_name": "Actualizado",
+                "password": "",
+                "is_active": "on",
+                "grupo": str(self.g_func.id),
+                "delegacion": str(self.deleg_a.id),
+                "cargo": str(self.cargo_gestor.id),
+            },
+        )
+        self.assertEqual(resp_editar_post.status_code, 302)
+        self.func1.refresh_from_db()
+        self.assertEqual(self.func1.password, hash_previo)
+        self.assertEqual(self.func1.last_name, "Actualizado")
+
+    def test_delegado_ve_funcionarios_activos_de_su_delegacion_sin_actividades_ni_metas(self):
+        # Funcionario nuevo en deleg_a SIN actividades ni metas en el trimestre
+        func_nuevo = self._crear_usuario(
+            "18.888.888-8",
+            "nuevo.sin.actividades@laserena.cl",
+            self.g_func,
+            self.deleg_a,
+        )
+        # Funcionario inactivo en deleg_a (no debe aparecer)
+        func_inactivo = self._crear_usuario(
+            "17.777.777-7",
+            "inactivo@laserena.cl",
+            self.g_func,
+            self.deleg_a,
+        )
+        func_inactivo.is_active = False
+        func_inactivo.save(update_fields=["is_active"])
+
+        # Evidencia pendiente en deleg_a y otra en deleg_b para validar /verificacion/
+        ev_a = Evidencia.objects.create(
+            codigo="EVI-QA-DEL-A",
+            funcionario=self.func1,
+            estado="Pendiente",
+            fecha_registro=self.hoy,
+            item_medir="Atención territorial",
+            solicitud="Actividad en delegación A",
+            accion="Gestión territorial",
+            contacto_nombre="Vecino A",
+            contacto_telefono="+56911112222",
+            trimestre=self.trimestre_abierto,
+        )
+        ev_b = Evidencia.objects.create(
+            codigo="EVI-QA-DEL-B",
+            funcionario=self.func_b,
+            estado="Pendiente",
+            fecha_registro=self.hoy,
+            item_medir="Atención territorial",
+            solicitud="Actividad en delegación B",
+            accion="Gestión territorial",
+            contacto_nombre="Vecino B",
+            contacto_telefono="+56933334444",
+            trimestre=self.trimestre_abierto,
+        )
+
+        self.client.force_login(self.sup_a)
+
+        # 1. /equipo/ incluye a todos los funcionarios activos de deleg_a (incluso sin actividades ni metas)
+        resp_equipo = self.client.get(reverse("principal:equipo"))
+        self.assertEqual(resp_equipo.status_code, 200)
+        ids_equipo = {p["id"] for p in resp_equipo.context["equipo"]}
+        self.assertIn(self.func1.id, ids_equipo)
+        self.assertIn(self.func2.id, ids_equipo)
+        self.assertIn(func_nuevo.id, ids_equipo)
+        self.assertNotIn(func_inactivo.id, ids_equipo)
+        self.assertNotIn(self.func_b.id, ids_equipo)
+
+        # 2. /asignar-tareas/ incluye al funcionario sin actividades ni metas y excluye otra delegación
+        resp_asignar = self.client.get(reverse("principal:asignar_tareas"))
+        self.assertEqual(resp_asignar.status_code, 200)
+        ids_asignar = {f["id"] for f in resp_asignar.context["funcionarios"]}
+        self.assertIn(self.func1.id, ids_asignar)
+        self.assertIn(func_nuevo.id, ids_asignar)
+        self.assertNotIn(func_inactivo.id, ids_asignar)
+        self.assertNotIn(self.func_b.id, ids_asignar)
+
+        # 3. /verificacion/ muestra pendientes solo de la propia delegación
+        resp_verif = self.client.get(reverse("principal:verificacion"))
+        self.assertEqual(resp_verif.status_code, 200)
+        codigos_verif = {r["codigo"] for r in resp_verif.context["registros"]}
+        self.assertIn(ev_a.codigo, codigos_verif)
+        self.assertNotIn(ev_b.codigo, codigos_verif)
+
+
+class FlujoAsignacionTareasYTuboTests(BaseSGRTestCase):
+    """Pruebas para territorio automático en asignación, checkbox en_tubo y visibilidad en panel/actividades."""
+
+    def test_asignar_tareas_envia_relacion_delegacion_territorio_y_valida_en_backend(self):
+        terr_a2 = Territorio.objects.create(delegacion=self.deleg_a, nombre="La Florida", activo=True)
+        perfil_f1 = self.func1.perfil
+        perfil_f1.territorio = terr_a2
+        perfil_f1.save(update_fields=["territorio"])
+
+        # Como Administrador ve funcionarios y territorios de todas las delegaciones con sus data-attributes
+        self.client.force_login(self.admin)
+        resp = self.client.get(reverse("principal:asignar_tareas"))
+        self.assertEqual(resp.status_code, 200)
+
+        funcs_por_id = {f["id"]: f for f in resp.context["funcionarios"]}
+        self.assertEqual(funcs_por_id[self.func1.id]["delegacion_id"], self.deleg_a.id)
+        self.assertEqual(funcs_por_id[self.func1.id]["territorio_id"], terr_a2.id)
+        # func2 sin territorio explícito hereda el primer territorio activo de su delegación
+        self.assertEqual(funcs_por_id[self.func2.id]["delegacion_id"], self.deleg_a.id)
+        self.assertIn(funcs_por_id[self.func2.id]["territorio_id"], {self.terr_a.id, terr_a2.id})
+        self.assertEqual(funcs_por_id[self.func_b.id]["delegacion_id"], self.deleg_b.id)
+        self.assertEqual(funcs_por_id[self.func_b.id]["territorio_id"], self.terr_b.id)
+
+        html = resp.content.decode("utf-8")
+        self.assertIn(f'data-delegacion-id="{self.deleg_a.id}"', html)
+        self.assertIn(f'data-territorio-id="{terr_a2.id}"', html)
+        self.assertIn(f'<option value="{self.terr_b.id}" data-delegacion-id="{self.deleg_b.id}">', html)
+
+        fecha_lim = (self.hoy + timedelta(days=5)).isoformat()
+
+        # Backend rechaza crear tarea con territorio de otra delegación (terr_b para func1 de deleg_a)
+        total_antes = Compromiso.objects.count()
+        resp_invalido = self.client.post(
+            reverse("principal:asignar_tareas"),
+            {
+                "funcionario_id": str(self.func1.id),
+                "territorio_id": str(self.terr_b.id),
+                "titulo": "Tarea con territorio cruzado",
+                "descripcion": "No debe crearse",
+                "prioridad": "Alta",
+                "fecha_limite": fecha_lim,
+                "en_tubo": "1",
+            },
+            follow=True,
+        )
+        self.assertEqual(resp_invalido.status_code, 200)
+        self.assertEqual(Compromiso.objects.count(), total_antes)
+        self.assertContains(resp_invalido, "no pertenece a la delegación del funcionario asignado")
+
+        # Backend acepta crear tarea con otro territorio dentro de la misma delegación (terr_a para func1)
+        resp_valido = self.client.post(
+            reverse("principal:asignar_tareas"),
+            {
+                "funcionario_id": str(self.func1.id),
+                "territorio_id": str(self.terr_a.id),
+                "titulo": "Tarea válida misma delegación",
+                "descripcion": "Territorio permitido en deleg_a",
+                "prioridad": "Media",
+                "fecha_limite": fecha_lim,
+                "en_tubo": "1",
+            },
+        )
+        self.assertEqual(resp_valido.status_code, 302)
+        tarea = Compromiso.objects.get(titulo="Tarea válida misma delegación")
+        self.assertEqual(tarea.sector, self.terr_a)
+        self.assertEqual(tarea.territorio, self.deleg_a)
+
+        # También rechaza cambiar al territorio de otra delegación al editar
+        resp_edit_invalido = self.client.post(
+            reverse("principal:asignar_tareas"),
+            {
+                "accion": "editar",
+                "tarea_id": str(tarea.id),
+                "funcionario_id": str(self.func1.id),
+                "territorio_id": str(self.terr_b.id),
+                "titulo": "Intento editar territorio ajeno",
+                "descripcion": "Debe rechazarse",
+                "prioridad": "Alta",
+            },
+            follow=True,
+        )
+        self.assertContains(resp_edit_invalido, "no pertenece a la delegación del funcionario asignado")
+        tarea.refresh_from_db()
+        self.assertEqual(tarea.sector, self.terr_a)
+        self.assertEqual(tarea.titulo, "Tarea válida misma delegación")
+
+    def test_checkbox_en_tubo_y_visibilidad_en_agenda_panel_y_actividades(self):
+        fecha_lim = (self.hoy + timedelta(days=4)).isoformat()
+        self.client.force_login(self.sup_a)
+
+        # 1. Asignar tarea CON en_tubo marcado
+        resp_con_tubo = self.client.post(
+            reverse("principal:asignar_tareas"),
+            {
+                "funcionario_id": str(self.func1.id),
+                "territorio_id": str(self.terr_a.id),
+                "titulo": "Tarea visible en el tubo",
+                "descripcion": "Debe aparecer en /agenda/, /panel/ y /actividades/",
+                "prioridad": "Alta",
+                "fecha_limite": fecha_lim,
+                "en_tubo": "1",
+            },
+        )
+        self.assertEqual(resp_con_tubo.status_code, 302)
+        tarea_tubo = Compromiso.objects.get(titulo="Tarea visible en el tubo")
+        self.assertTrue(tarea_tubo.en_tubo)
+
+        # 2. Asignar tarea SIN marcar en_tubo (asignación directa)
+        resp_sin_tubo = self.client.post(
+            reverse("principal:asignar_tareas"),
+            {
+                "funcionario_id": str(self.func1.id),
+                "territorio_id": str(self.terr_a.id),
+                "titulo": "Tarea asignación directa sin tubo",
+                "descripcion": "NO debe aparecer en /agenda/, SÍ en /panel/ y /actividades/",
+                "prioridad": "Urgente",
+                "fecha_limite": fecha_lim,
+            },
+        )
+        self.assertEqual(resp_sin_tubo.status_code, 302)
+        tarea_directa = Compromiso.objects.get(titulo="Tarea asignación directa sin tubo")
+        self.assertFalse(tarea_directa.en_tubo)
+
+        # 3. En /agenda/ (Tubo de Seguimiento) SOLO aparece la tarea con en_tubo=True
+        self.client.force_login(self.func1)
+        resp_agenda = self.client.get(reverse("principal:agenda"))
+        self.assertEqual(resp_agenda.status_code, 200)
+        codigos_agenda = {c.codigo for c in resp_agenda.context["compromisos_reales"]}
+        self.assertIn(tarea_tubo.codigo, codigos_agenda)
+        self.assertNotIn(tarea_directa.codigo, codigos_agenda)
+        self.assertContains(resp_agenda, tarea_tubo.titulo)
+        self.assertNotContains(resp_agenda, tarea_directa.titulo)
+
+        # 4. En /panel/ aparecen AMBAS tareas en "Compromisos pendientes asignados" con sus etiquetas
+        resp_panel = self.client.get(reverse("principal:panel"))
+        self.assertEqual(resp_panel.status_code, 200)
+        codigos_panel = {c.codigo for c in resp_panel.context["compromisos_vencer"]}
+        self.assertIn(tarea_tubo.codigo, codigos_panel)
+        self.assertIn(tarea_directa.codigo, codigos_panel)
+        self.assertContains(resp_panel, tarea_tubo.titulo)
+        self.assertContains(resp_panel, tarea_directa.titulo)
+        self.assertContains(resp_panel, "En el Tubo")
+        self.assertContains(resp_panel, "Asignación directa")
+
+        # 5. En /actividades/ aparece la sección "Tareas asignadas pendientes" con ambas y botón rápido
+        resp_act = self.client.get(reverse("principal:actividades"))
+        self.assertEqual(resp_act.status_code, 200)
+        self.assertContains(resp_act, "Tareas asignadas pendientes")
+        self.assertContains(resp_act, tarea_tubo.titulo)
+        self.assertContains(resp_act, tarea_directa.titulo)
+        self.assertContains(resp_act, "Registrar actividad / evidencia")
+        self.assertContains(
+            resp_act,
+            f"{reverse('principal:actividades')}?compromiso={tarea_directa.id}#activity-form",
+        )
+
+        # 6. Pre-llenado desde el botón rápido (?compromiso=<id>) para la asignación directa
+        resp_pre = self.client.get(reverse("principal:actividades"), {"compromiso": tarea_directa.id})
+        self.assertEqual(resp_pre.status_code, 200)
+        self.assertEqual(resp_pre.context["compromiso_preseleccionado"], tarea_directa)
+        self.assertEqual(resp_pre.context["prellenado_actividad"]["actividad"], tarea_directa.titulo)
+        self.assertEqual(resp_pre.context["prellenado_actividad"]["sector_id"], self.terr_a.id)
+        html_pre = resp_pre.content.decode("utf-8")
+        self.assertIn(tarea_directa.titulo, html_pre)
+        self.assertIn(
+            f'<option value="{self.terr_a.id}" data-delegacion-id="{self.deleg_a.id}" selected>',
+            html_pre,
+        )
+
+        # 7. Registrar evidencia vinculada a la tarea directa no crea un nuevo compromiso en el Tubo
+        total_comp_antes = Compromiso.objects.count()
+        resp_ev = self.client.post(
+            reverse("principal:actividades"),
+            {
+                "fecha": self.hoy.isoformat(),
+                "actividad": tarea_directa.titulo,
+                "accion": "Gestión completada en terreno",
+                "contacto": "Vecino Test",
+                "telefono": "+56912345678",
+                "sector_id": str(self.terr_a.id),
+                "compromiso_existente_id": str(tarea_directa.id),
+                "fotografia": _archivo_png("ev_directa.png"),
+            },
+        )
+        self.assertEqual(resp_ev.status_code, 302)
+        self.assertEqual(Compromiso.objects.count(), total_comp_antes)
+        self.assertTrue(Evidencia.objects.filter(compromiso_vinculado=tarea_directa).exists())
+
+
+class UnificacionDelegacionesYCoherenciaRolesTests(BaseSGRTestCase):
+    """Pruebas para unificación canónica de delegaciones, coherencia Delegado/Cargo y demo idempotente."""
+
+    def test_unificar_delegaciones_fusiona_duplicados_y_territorios_sin_perder_datos(self):
+        # Crear duplicados con prefijo 'Delegación ' además de las canónicas ya sembradas
+        dup_antena, _ = Delegacion.objects.get_or_create(
+            nombre="Delegación Antena - La Florida",
+            defaults={"activa": True},
+        )
+        dup_comp = self.deleg_b  # "Delegación Las Compañías" creada en setUp
+
+        # Territorios en duplicadas: 'La Florida' colisiona con 'La Florida' en 'La Antena',
+        # 'Antena' es alias de 'La Antena' y 'Alfalfares' es único (debe moverse)
+        t_dup_florida = Territorio.objects.create(delegacion=dup_antena, nombre="La Florida", activo=True)
+        t_dup_antena = Territorio.objects.create(delegacion=dup_antena, nombre="Antena", activo=True)
+        t_dup_alfalfares = Territorio.objects.create(delegacion=dup_antena, nombre="Alfalfares", activo=True)
+
+        usr_dup_ant = self._crear_usuario("18.111.222-3", "dup.ant@laserena.cl", self.g_func, dup_antena)
+        usr_dup_ant.perfil.territorio = t_dup_florida
+        usr_dup_ant.perfil.save(update_fields=["territorio"])
+
+        vecino_dup = Vecino.objects.create(
+            rut="15.222.333-4",
+            nombre_completo="Vecino Duplicado",
+            telefono="+56911112222",
+            territorio=t_dup_florida,
+        )
+        org_dup = JuntaVecinos.objects.create(
+            nombre="JJVV Prueba Fusión",
+            territorio=t_dup_florida,
+            activa=True,
+        )
+        hito_dup = Hito.objects.create(
+            nombre="Hito Fusión",
+            territorio=t_dup_antena,
+            responsable=usr_dup_ant,
+            fecha_comprometida=self.hoy,
+        )
+        comp_dup = Compromiso.objects.create(
+            codigo="COM-FUS-01",
+            titulo="Compromiso en delegación duplicada",
+            territorio=dup_antena,
+            sector=t_dup_antena,
+            responsable=usr_dup_ant,
+            creado_por=usr_dup_ant,
+            estado="Pendiente",
+            area="Gestión territorial",
+            solicitante="Vecino Duplicado",
+            fecha=self.hoy,
+            plazo="5 días",
+        )
+        caso_dup = CasoSocial.objects.create(
+            rut="15.222.333-4",
+            usuario_nombre="Vecino Duplicado",
+            telefono="+56911112222",
+            delegacion=dup_antena,
+            funcionario=usr_dup_ant,
+        )
+        carta_dup = CartaOficinaPartes.objects.create(
+            numero_carta="OP-FUS-99",
+            delegacion=dup_comp,
+            remitente="Remitente Fusión",
+            actividad_tema="Solicitud prueba fusión",
+            responsable=self.func_b,
+            creado_por=self.sup_b,
+        )
+
+        # Ejecutar unificación
+        resumen = unificar_delegaciones_canonicas()
+        self.assertTrue(resumen["delegaciones_fusionadas"])
+
+        # Solo deben quedar las 6 delegaciones canónicas sin duplicados
+        nombres_finales = set(Delegacion.objects.values_list("nombre", flat=True))
+        self.assertEqual(nombres_finales, set(DELEGACIONES_CANONICAS))
+
+        canon_antena = Delegacion.objects.get(nombre="La Antena")
+        canon_comp = Delegacion.objects.get(nombre="Las Compañías")
+        terr_florida_canon = Territorio.objects.get(delegacion=canon_antena, nombre="La Florida")
+        terr_antena_canon = Territorio.objects.get(delegacion=canon_antena, nombre="La Antena")
+
+        # Ningún registro relacionado se perdió; todos apuntan a la canónica
+        usr_dup_ant.perfil.refresh_from_db()
+        self.assertEqual(usr_dup_ant.perfil.delegacion, canon_antena)
+        self.assertEqual(usr_dup_ant.perfil.territorio, terr_florida_canon)
+
+        self.func_b.perfil.refresh_from_db()
+        self.sup_b.perfil.refresh_from_db()
+        self.assertEqual(self.func_b.perfil.delegacion, canon_comp)
+        self.assertEqual(self.sup_b.perfil.delegacion, canon_comp)
+
+        vecino_dup.refresh_from_db()
+        self.assertEqual(vecino_dup.territorio, terr_florida_canon)
+
+        org_dup.refresh_from_db()
+        self.assertEqual(org_dup.territorio, terr_florida_canon)
+
+        hito_dup.refresh_from_db()
+        self.assertEqual(hito_dup.territorio, terr_antena_canon)
+
+        comp_dup.refresh_from_db()
+        self.assertEqual(comp_dup.territorio, canon_antena)
+        self.assertEqual(comp_dup.sector, terr_antena_canon)
+
+        caso_dup.refresh_from_db()
+        self.assertEqual(caso_dup.delegacion, canon_antena)
+
+        carta_dup.refresh_from_db()
+        self.assertEqual(carta_dup.delegacion, canon_comp)
+
+        self.assertTrue(
+            Territorio.objects.filter(delegacion=canon_antena, nombre="Alfalfares").exists()
+        )
+        self.assertFalse(
+            Territorio.objects.filter(delegacion=canon_antena, nombre="Antena").exists()
+        )
+
+        # Idempotencia: una segunda ejecución no fusiona nada más
+        resumen_2 = unificar_delegaciones_canonicas()
+        self.assertEqual(resumen_2["delegaciones_fusionadas"], [])
+        self.assertEqual(resumen_2["territorios_fusionados"], [])
+
+    def test_cargar_datos_demo_reutiliza_delegaciones_canonicas_sin_duplicar(self):
+        unificar_delegaciones_canonicas()
+        out = StringIO()
+        call_command("cargar_datos_demo", stdout=out)
+        call_command("cargar_datos_demo", stdout=out)
+
+        nombres = set(Delegacion.objects.values_list("nombre", flat=True))
+        self.assertEqual(nombres, set(DELEGACIONES_CANONICAS))
+
+        sup = User.objects.get(username="sup_antena")
+        gestor = User.objects.get(username="gestor_demo")
+        self.assertEqual(sup.perfil.delegacion.nombre, "La Antena")
+        self.assertEqual(gestor.perfil.delegacion.nombre, "La Antena")
+        self.assertTrue(sup.perfil.es_delegado)
+
+    def test_delegacion_form_impide_duplicado_con_prefijo_delegacion(self):
+        unificar_delegaciones_canonicas()
+        form_dup = DelegacionForm(data={"nombre": "Delegación Las Compañías", "activa": True})
+        self.assertFalse(form_dup.is_valid())
+        self.assertIn("nombre", form_dup.errors)
+
+        form_dup_ant = DelegacionForm(data={"nombre": "Delegación Antena - La Florida", "activa": True})
+        self.assertFalse(form_dup_ant.is_valid())
+        self.assertIn("nombre", form_dup_ant.errors)
+
+    def test_usuario_crud_exige_cargo_coherente_para_rol_delegado_y_funcionario(self):
+        self.client.force_login(self.admin)
+        url_crear = reverse("principal:crear_usuario")
+
+        # 1. Crear Delegado con cargo 'Gestor Territorial' debe fallar
+        resp_invalido = self.client.post(
+            url_crear,
+            {
+                "username": "14.444.444-4",
+                "email": "delegado.invalido@laserena.cl",
+                "first_name": "Delegado",
+                "last_name": "Invalido",
+                "password": "ClaveInicial2026!",
+                "is_active": "on",
+                "grupo": str(self.g_sup.id),
+                "delegacion": str(self.deleg_a.id),
+                "cargo": str(self.cargo_gestor.id),
+            },
+        )
+        self.assertEqual(resp_invalido.status_code, 200)
+        self.assertFalse(User.objects.filter(username="14.444.444-4").exists())
+        self.assertContains(resp_invalido, "El rol Delegado solo puede asignarse a un cargo de Delegado")
+
+        # 2. Crear Funcionario con cargo 'Delegado Territorial' debe fallar
+        resp_func_invalido = self.client.post(
+            url_crear,
+            {
+                "username": "14.555.555-5",
+                "email": "func.invalido@laserena.cl",
+                "first_name": "Func",
+                "last_name": "Invalido",
+                "password": "ClaveInicial2026!",
+                "is_active": "on",
+                "grupo": str(self.g_func.id),
+                "delegacion": str(self.deleg_a.id),
+                "cargo": str(self.cargo_delegado.id),
+            },
+        )
+        self.assertEqual(resp_func_invalido.status_code, 200)
+        self.assertFalse(User.objects.filter(username="14.555.555-5").exists())
+        self.assertContains(resp_func_invalido, "corresponde al rol Delegado y no al rol Funcionario")
+
+        # 3. Crear Delegado con cargo 'Delegado Territorial' sí debe funcionar
+        resp_ok = self.client.post(
+            url_crear,
+            {
+                "username": "14.666.666-6",
+                "email": "delegado.ok@laserena.cl",
+                "first_name": "Delegado",
+                "last_name": "Valido",
+                "password": "ClaveInicial2026!",
+                "is_active": "on",
+                "grupo": str(self.g_sup.id),
+                "delegacion": str(self.deleg_a.id),
+                "cargo": str(self.cargo_delegado.id),
+            },
+        )
+        self.assertEqual(resp_ok.status_code, 302)
+        creado = User.objects.get(username="14.666.666-6")
+        self.assertEqual(creado.perfil.cargo, self.cargo_delegado)
+        self.assertTrue(creado.perfil.es_delegado)
+
+        # 4. Al editar y cambiar la delegación del usuario, limpia territorio obsoleto de otra delegación
+        self.func1.perfil.territorio = self.terr_a
+        self.func1.perfil.save(update_fields=["territorio"])
+        resp_edit = self.client.post(
+            reverse("principal:editar_usuario", args=[self.func1.id]),
+            {
+                "username": self.func1.username,
+                "email": self.func1.email,
+                "first_name": self.func1.first_name,
+                "last_name": self.func1.last_name,
+                "password": "",
+                "is_active": "on",
+                "grupo": str(self.g_func.id),
+                "delegacion": str(self.deleg_b.id),
+                "cargo": str(self.cargo_gestor.id),
+            },
+        )
+        self.assertEqual(resp_edit.status_code, 302)
+        self.func1.perfil.refresh_from_db()
+        self.assertEqual(self.func1.perfil.delegacion, self.deleg_b)
+        self.assertIsNone(self.func1.perfil.territorio)
+
+    def test_usuario_crud_coherencia_completa_rol_y_cargo_crear_y_editar(self):
+        cargo_func_terr, _ = Cargo.objects.get_or_create(
+            nombre="Funcionario Territorial",
+            defaults={"es_area_social": False, "meta_minima_porcentaje": 80, "activo": True},
+        )
+        cargo_social, _ = Cargo.objects.get_or_create(
+            nombre="Trabajador Social",
+            defaults={"es_area_social": True, "meta_minima_porcentaje": 80, "activo": True},
+        )
+        cargo_area_social, _ = Cargo.objects.get_or_create(
+            nombre="Funcionario Área Social",
+            defaults={"es_area_social": True, "meta_minima_porcentaje": 80, "activo": True},
+        )
+        cargo_asistente_admin, _ = Cargo.objects.get_or_create(
+            nombre="Asistente Administrativo",
+            defaults={"es_area_social": False, "meta_minima_porcentaje": 80, "activo": True},
+        )
+        cargo_coord, _ = Cargo.objects.get_or_create(
+            nombre="Coordinador Comunal",
+            defaults={"es_area_social": False, "meta_minima_porcentaje": 80, "activo": True},
+        )
+        cargo_admin, _ = Cargo.objects.get_or_create(
+            nombre="Administrador TI",
+            defaults={"es_area_social": False, "meta_minima_porcentaje": 80, "activo": True},
+        )
+
+        self.client.force_login(self.admin)
+        url_crear = reverse("principal:crear_usuario")
+
+        # 1. Combinaciones inválidas por POST en /usuarios/crear/ deben ser rechazadas
+        combinaciones_invalidas = [
+            (self.g_sup, cargo_func_terr, "El rol Delegado solo puede asignarse a un cargo de Delegado"),
+            (self.g_sup, cargo_social, "El rol Delegado solo puede asignarse a un cargo de Delegado"),
+            (self.g_sup, cargo_coord, "El rol Delegado solo puede asignarse a un cargo de Delegado"),
+            (self.g_sup, cargo_admin, "El rol Delegado solo puede asignarse a un cargo de Delegado"),
+            (self.g_func, cargo_coord, "corresponde al rol Coordinador y no al rol Funcionario"),
+            (self.g_func, cargo_admin, "corresponde al rol Administrador y no al rol Funcionario"),
+            (self.g_coord, self.cargo_gestor, "El rol Coordinador solo puede asignarse a un cargo de Coordinador"),
+            (self.g_coord, self.cargo_delegado, "El rol Coordinador solo puede asignarse a un cargo de Coordinador"),
+            (self.g_coord, cargo_admin, "El rol Coordinador solo puede asignarse a un cargo de Coordinador"),
+            (self.g_admin, self.cargo_gestor, "El rol Administrador solo puede asignarse a un cargo de Administrador"),
+            (self.g_admin, self.cargo_delegado, "El rol Administrador solo puede asignarse a un cargo de Administrador"),
+            (self.g_admin, cargo_coord, "El rol Administrador solo puede asignarse a un cargo de Administrador"),
+            (self.g_admin, cargo_asistente_admin, "El rol Administrador solo puede asignarse a un cargo de Administrador"),
+        ]
+        for idx, (grupo_inv, cargo_inv, msg_esperado) in enumerate(combinaciones_invalidas, start=1):
+            uname = f"19.100.{idx:03d}-1"
+            resp = self.client.post(
+                url_crear,
+                {
+                    "username": uname,
+                    "email": f"inv.{idx}@laserena.cl",
+                    "first_name": "Prueba",
+                    "last_name": f"Invalida{idx}",
+                    "password": "ClaveInicial2026!",
+                    "is_active": "on",
+                    "grupo": str(grupo_inv.id),
+                    "delegacion": str(self.deleg_a.id),
+                    "cargo": str(cargo_inv.id),
+                },
+            )
+            self.assertEqual(resp.status_code, 200, f"Debió rechazar ({grupo_inv.name}, {cargo_inv.nombre})")
+            self.assertFalse(User.objects.filter(username=uname).exists())
+            self.assertContains(resp, msg_esperado)
+
+        # 2. Combinaciones válidas en /usuarios/crear/
+        combinaciones_validas = [
+            ("19.200.001-1", "coord.ok@laserena.cl", self.g_coord, cargo_coord),
+            ("19.200.002-2", "admin.ok@laserena.cl", self.g_admin, cargo_admin),
+            ("19.200.003-3", "social.ok@laserena.cl", self.g_func, cargo_social),
+            ("19.200.004-4", "asoc.ok@laserena.cl", self.g_func, cargo_area_social),
+            ("19.200.005-5", "fterr.ok@laserena.cl", self.g_func, cargo_func_terr),
+            ("19.200.006-6", "asist.ok@laserena.cl", self.g_func, cargo_asistente_admin),
+        ]
+        for uname, correo, grupo_ok, cargo_ok in combinaciones_validas:
+            resp = self.client.post(
+                url_crear,
+                {
+                    "username": uname,
+                    "email": correo,
+                    "first_name": "Usuario",
+                    "last_name": "Valido",
+                    "password": "ClaveInicial2026!",
+                    "is_active": "on",
+                    "grupo": str(grupo_ok.id),
+                    "delegacion": str(self.deleg_a.id),
+                    "cargo": str(cargo_ok.id),
+                },
+            )
+            self.assertEqual(resp.status_code, 302, f"Debió aceptar ({grupo_ok.name}, {cargo_ok.nombre})")
+            u = User.objects.get(username=uname)
+            self.assertEqual(u.perfil.cargo, cargo_ok)
+            self.assertEqual(u.groups.first(), grupo_ok)
+
+        # 3. En /usuarios/editar/, cambiar rol sin cargo compatible debe fallar y con cargo compatible debe guardar
+        url_editar = reverse("principal:editar_usuario", args=[self.func1.id])
+        resp_edit_inv = self.client.post(
+            url_editar,
+            {
+                "username": self.func1.username,
+                "email": self.func1.email,
+                "first_name": self.func1.first_name,
+                "last_name": self.func1.last_name,
+                "password": "",
+                "is_active": "on",
+                "grupo": str(self.g_coord.id),
+                "delegacion": str(self.deleg_a.id),
+                "cargo": str(self.cargo_gestor.id),
+            },
+        )
+        self.assertEqual(resp_edit_inv.status_code, 200)
+        self.assertContains(resp_edit_inv, "El rol Coordinador solo puede asignarse a un cargo de Coordinador")
+        self.func1.refresh_from_db()
+        self.assertEqual(self.func1.groups.first(), self.g_func)
+
+        resp_edit_ok = self.client.post(
+            url_editar,
+            {
+                "username": self.func1.username,
+                "email": self.func1.email,
+                "first_name": self.func1.first_name,
+                "last_name": self.func1.last_name,
+                "password": "",
+                "is_active": "on",
+                "grupo": str(self.g_coord.id),
+                "delegacion": str(self.deleg_a.id),
+                "cargo": str(cargo_coord.id),
+            },
+        )
+        self.assertEqual(resp_edit_ok.status_code, 302)
+        self.func1.refresh_from_db()
+        self.func1.perfil.refresh_from_db()
+        self.assertEqual(self.func1.groups.first(), self.g_coord)
+        self.assertEqual(self.func1.perfil.cargo, cargo_coord)
+
+    def test_usuario_crud_entrega_mapa_cargos_por_rol_para_frontend(self):
+        cargo_social, _ = Cargo.objects.get_or_create(
+            nombre="Trabajador Social",
+            defaults={"es_area_social": True, "meta_minima_porcentaje": 80, "activo": True},
+        )
+        cargo_coord, _ = Cargo.objects.get_or_create(
+            nombre="Coordinador Comunal",
+            defaults={"es_area_social": False, "meta_minima_porcentaje": 80, "activo": True},
+        )
+        cargo_admin, _ = Cargo.objects.get_or_create(
+            nombre="Administrador TI",
+            defaults={"es_area_social": False, "meta_minima_porcentaje": 80, "activo": True},
+        )
+
+        self.client.force_login(self.admin)
+        for url in (
+            reverse("principal:crear_usuario"),
+            reverse("principal:editar_usuario", args=[self.func1.id]),
+        ):
+            resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 200)
+            self.assertContains(resp, 'id="cargos-por-rol-data"')
+            mapa = resp.context["cargos_por_rol"]
+
+            self.assertEqual(mapa[str(self.g_sup.id)]["cargos"], [str(self.cargo_delegado.id)])
+            self.assertEqual(mapa[str(self.g_coord.id)]["cargos"], [str(cargo_coord.id)])
+            self.assertEqual(mapa[str(self.g_admin.id)]["cargos"], [str(cargo_admin.id)])
+            self.assertIn(str(self.cargo_gestor.id), mapa[str(self.g_func.id)]["cargos"])
+            self.assertIn(str(cargo_social.id), mapa[str(self.g_func.id)]["cargos"])
+            self.assertNotIn(str(self.cargo_delegado.id), mapa[str(self.g_func.id)]["cargos"])
+            self.assertNotIn(str(cargo_coord.id), mapa[str(self.g_func.id)]["cargos"])
+            self.assertNotIn(str(cargo_admin.id), mapa[str(self.g_func.id)]["cargos"])
+
+
+class RestriccionAreaSocialTests(BaseSGRTestCase):
+    """
+    Valida que la creación, edición y derivación de Casos Sociales sea exclusiva de
+    usuarios con rol Funcionario cuyo cargo tenga es_area_social=True, mientras que
+    Delegado tiene únicamente vista de supervisión en modo solo lectura sobre su delegación
+    y Funcionario Territorial recibe HTTP 403.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.cargo_social, _ = Cargo.objects.get_or_create(
+            nombre="Trabajador Social",
+            defaults={"es_area_social": True, "meta_minima_porcentaje": 80, "activo": True},
+        )
+        # Cargo sin la palabra 'social' en el nombre pero con es_area_social=True
+        self.cargo_social_sin_palabra = Cargo.objects.create(
+            nombre="Profesional de Apoyo Comunitario",
+            es_area_social=True,
+            meta_minima_porcentaje=80,
+            activo=True,
+        )
+        # Cargo CON la palabra 'social' en el nombre pero es_area_social=False
+        self.cargo_territorial_enganoso = Cargo.objects.create(
+            nombre="Enlace Social Territorial",
+            es_area_social=False,
+            meta_minima_porcentaje=80,
+            activo=True,
+        )
+
+        self.func_social_a = self._crear_usuario(
+            "16.100.001-1", "social_a@laserena.cl", self.g_func, self.deleg_a
+        )
+        self.func_social_a.perfil.cargo = self.cargo_social
+        self.func_social_a.perfil.save(update_fields=["cargo"])
+
+        self.func_social_custom = self._crear_usuario(
+            "16.100.002-2", "social_custom@laserena.cl", self.g_func, self.deleg_a
+        )
+        self.func_social_custom.perfil.cargo = self.cargo_social_sin_palabra
+        self.func_social_custom.perfil.save(update_fields=["cargo"])
+
+        self.func_social_b = self._crear_usuario(
+            "16.100.003-3", "social_b@laserena.cl", self.g_func, self.deleg_b
+        )
+        self.func_social_b.perfil.cargo = self.cargo_social
+        self.func_social_b.perfil.save(update_fields=["cargo"])
+
+        self.func_terr_enganoso = self._crear_usuario(
+            "16.100.004-4", "terr_eng@laserena.cl", self.g_func, self.deleg_a
+        )
+        self.func_terr_enganoso.perfil.cargo = self.cargo_territorial_enganoso
+        self.func_terr_enganoso.perfil.save(update_fields=["cargo"])
+
+        self.caso_a = CasoSocial.objects.create(
+            rut="12.345.678-5",
+            usuario_nombre="Vecino Delegación A",
+            telefono="+56911112222",
+            delegacion=self.deleg_a,
+            funcionario=self.func_social_a,
+        )
+        self.gestion_a = GestionSocial.objects.create(
+            caso=self.caso_a,
+            sub_atencion="Orientación Social",
+            accion_realizada="Emergencia",
+            fecha_ejecucion=self.hoy,
+            detalle_accion="Atención inicial A",
+            validacion="Pendiente",
+        )
+        self.caso_b = CasoSocial.objects.create(
+            rut="13.456.789-6",
+            usuario_nombre="Vecino Delegación B",
+            telefono="+56933334444",
+            delegacion=self.deleg_b,
+            funcionario=self.func_social_b,
+        )
+        self.gestion_b = GestionSocial.objects.create(
+            caso=self.caso_b,
+            sub_atencion="Informe Institucional",
+            accion_realizada="Visita a Terreno",
+            fecha_ejecucion=self.hoy,
+            detalle_accion="Atención inicial B",
+            validacion="Pendiente",
+        )
+
+    def test_backend_403_crear_editar_derivar_para_delegado_y_territorial(self):
+        from django.core.exceptions import PermissionDenied
+        from django.test import RequestFactory
+
+        payload_crear = {
+            "rut": "14.222.333-4",
+            "usuario_nombre": "Intento No Autorizado",
+            "telefono": "+56955556666",
+            "fecha_ejecucion": self.hoy.isoformat(),
+            "sub_atencion": "Orientación Social",
+            "accion_realizada": "Emergencia",
+            "detalle_accion": "No debe crearse",
+            "derivar_agenda": "True",
+        }
+        payloads_editar = [
+            {
+                "caso_id": str(self.caso_a.id),
+                "modo": "actualizar_ciudadano",
+                "telefono": "+56999999999",
+            },
+            {
+                "caso_id": str(self.caso_a.id),
+                "modo": "actualizar_gestion",
+                "gestion_id": str(self.gestion_a.id),
+                "sub_atencion": "Exención Aseo",
+                "accion_realizada": "Visita a Terreno",
+                "detalle_accion": "Editado indebidamente",
+                "derivar_agenda": "True",
+                "validacion": "Aprobada",
+            },
+            {
+                "caso_id": str(self.caso_a.id),
+                "modo": "agregar_gestion",
+                "fecha_ejecucion": self.hoy.isoformat(),
+                "sub_atencion": "Informe Institucional",
+                "accion_realizada": "Emergencia",
+                "detalle_accion": "Gestión indebida",
+                "derivar_agenda": "True",
+            },
+        ]
+
+        usuarios_bloqueados = [
+            self.sup_a,
+            self.func1,
+            self.func_terr_enganoso,
+            self.coord,
+            self.admin,
+        ]
+        rf = RequestFactory()
+        for usuario in usuarios_bloqueados:
+            self.client.force_login(usuario)
+            resp_crear_post = self.client.post(reverse("principal:crear_caso_social"), payload_crear)
+            self.assertEqual(resp_crear_post.status_code, 403, f"crear POST falló para {usuario.username}")
+            resp_crear_get = self.client.get(reverse("principal:crear_caso_social"))
+            self.assertEqual(resp_crear_get.status_code, 403, f"crear GET falló para {usuario.username}")
+
+            for payload_ed in payloads_editar:
+                resp_ed = self.client.post(reverse("principal:editar_caso_social"), payload_ed)
+                self.assertEqual(
+                    resp_ed.status_code,
+                    403,
+                    f"editar ({payload_ed['modo']}) falló para {usuario.username}",
+                )
+
+            req = rf.post(reverse("principal:editar_caso_social"))
+            req.user = usuario
+            with self.assertRaises(PermissionDenied):
+                views._derivar_caso_a_agenda(req, self.caso_a, self.hoy.isoformat())
+
+        # Ningún registro fue alterado ni creado
+        self.assertFalse(CasoSocial.objects.filter(rut="14.222.333-4").exists())
+        self.assertEqual(self.caso_a.gestiones.count(), 1)
+        self.caso_a.refresh_from_db()
+        self.gestion_a.refresh_from_db()
+        self.assertEqual(self.caso_a.telefono, "+56911112222")
+        self.assertEqual(self.gestion_a.detalle_accion, "Atención inicial A")
+        self.assertEqual(self.gestion_a.validacion, "Pendiente")
+        self.assertEqual(Compromiso.objects.filter(area="Área Social").count(), 0)
+
+    def test_funcionario_territorial_no_accede_area_social_ni_ve_menu_lateral(self):
+        for usuario_terr in (self.func1, self.func_terr_enganoso):
+            self.client.force_login(usuario_terr)
+            resp_panel = self.client.get(reverse("principal:panel"))
+            self.assertEqual(resp_panel.status_code, 200)
+            self.assertFalse(resp_panel.context["es_area_social"])
+            self.assertNotContains(resp_panel, reverse("principal:area_social"))
+
+            resp_soc = self.client.get(reverse("principal:area_social"))
+            self.assertEqual(resp_soc.status_code, 403)
+            self.assertEqual(views.destino_por_rol(usuario_terr), "principal:panel")
+
+    def test_delegado_ve_area_social_solo_lectura_en_su_delegacion(self):
+        self.client.force_login(self.sup_a)
+
+        # Menú lateral incluye Área Social para supervisión
+        resp_eq = self.client.get(reverse("principal:equipo"))
+        self.assertContains(resp_eq, reverse("principal:area_social"))
+
+        # Vista de Área Social strictly read-only filtrada a Delegación A
+        resp = self.client.get(reverse("principal:area_social"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.context["puede_gestionar_social"])
+        self.assertContains(resp, "Supervisión · Solo lectura")
+        self.assertContains(resp, self.caso_a.usuario_nombre)
+        self.assertNotContains(resp, self.caso_b.usuario_nombre)
+        self.assertContains(resp, "Ver expediente")
+
+        # Ningún botón o formulario de creación / edición presente en el HTML
+        self.assertNotContains(resp, "+ Nuevo Caso Social")
+        self.assertNotContains(resp, "modalNuevoExpediente")
+        self.assertNotContains(resp, reverse("principal:crear_caso_social"))
+        self.assertNotContains(resp, reverse("principal:editar_caso_social"))
+        self.assertNotContains(resp, "Guardar cambios en Gestión")
+        self.assertNotContains(resp, "Agregar Gestión")
+        self.assertNotContains(resp, "Ver / Gestionar")
+
+        # Delegado conserva la facultad de verificar la gestión desde /verificacion/
+        resp_ver = self.client.post(
+            reverse("principal:verificacion"),
+            {
+                "tipo_registro": "social",
+                "registro_id": str(self.gestion_a.id),
+                "nuevo_estado": "Aprobada",
+                "observacion": "Aprobado en módulo de verificación",
+            },
+        )
+        self.assertEqual(resp_ver.status_code, 302)
+        self.gestion_a.refresh_from_db()
+        self.assertEqual(self.gestion_a.validacion, "Aprobada")
+
+    def test_funcionario_area_social_crea_edita_y_deriva_basado_en_es_area_social_true(self):
+        # Funcionario cuyo cargo NO contiene la palabra 'social' pero tiene es_area_social=True
+        self.assertEqual(views.destino_por_rol(self.func_social_custom), "principal:area_social")
+        self.client.force_login(self.func_social_custom)
+
+        resp_panel = self.client.get(reverse("principal:panel"))
+        self.assertTrue(resp_panel.context["es_area_social"])
+        self.assertContains(resp_panel, reverse("principal:area_social"))
+
+        resp_lista = self.client.get(reverse("principal:area_social"))
+        self.assertEqual(resp_lista.status_code, 200)
+        self.assertTrue(resp_lista.context["puede_gestionar_social"])
+        self.assertContains(resp_lista, "+ Nuevo Caso Social")
+        self.assertContains(resp_lista, reverse("principal:crear_caso_social"))
+
+        # Crear caso con derivación a Agenda Colectiva (validación siempre Pendiente)
+        resp_crear = self.client.post(
+            reverse("principal:crear_caso_social"),
+            {
+                "rut": "19.876.543-2",
+                "usuario_nombre": "María Beneficiaria",
+                "telefono": "+56977778888",
+                "fecha_ejecucion": self.hoy.isoformat(),
+                "fecha_programada": (self.hoy + timedelta(days=3)).isoformat(),
+                "sub_atencion": "Orientación Social",
+                "accion_realizada": "Visita a Terreno",
+                "detalle_accion": "Primera atención social",
+                "derivar_agenda": "True",
+                "validacion": "Aprobada",  # debe ser ignorado -> siempre Pendiente
+            },
+        )
+        self.assertEqual(resp_crear.status_code, 302)
+        caso_nuevo = CasoSocial.objects.get(rut="19.876.543-2")
+        self.assertEqual(caso_nuevo.funcionario, self.func_social_custom)
+        gestion_1 = caso_nuevo.gestiones.first()
+        self.assertIsNotNone(gestion_1)
+        self.assertEqual(gestion_1.validacion, "Pendiente")
+        self.assertIsNotNone(gestion_1.compromiso_derivado)
+
+        # Editar gestión propia y teléfono del ciudadano
+        resp_tel = self.client.post(
+            reverse("principal:editar_caso_social"),
+            {
+                "caso_id": str(caso_nuevo.id),
+                "modo": "actualizar_ciudadano",
+                "telefono": "+56900001111",
+            },
+        )
+        self.assertEqual(resp_tel.status_code, 302)
+        caso_nuevo.refresh_from_db()
+        self.assertEqual(caso_nuevo.telefono, "+56900001111")
+
+        resp_ed = self.client.post(
+            reverse("principal:editar_caso_social"),
+            {
+                "caso_id": str(caso_nuevo.id),
+                "modo": "actualizar_gestion",
+                "gestion_id": str(gestion_1.id),
+                "sub_atencion": "Informe Institucional",
+                "accion_realizada": "Orientación / Derivación",
+                "detalle_accion": "Detalle actualizado por social",
+                "derivar_agenda": "True",
+            },
+        )
+        self.assertEqual(resp_ed.status_code, 302)
+        gestion_1.refresh_from_db()
+        self.assertEqual(gestion_1.detalle_accion, "Detalle actualizado por social")
+        self.assertEqual(gestion_1.validacion, "Pendiente")
+
+        # Agregar 2ª gestión
+        resp_add = self.client.post(
+            reverse("principal:editar_caso_social"),
+            {
+                "caso_id": str(caso_nuevo.id),
+                "modo": "agregar_gestion",
+                "fecha_ejecucion": self.hoy.isoformat(),
+                "sub_atencion": "Exención Aseo",
+                "accion_realizada": "Emergencia",
+                "detalle_accion": "Segunda gestión social",
+            },
+        )
+        self.assertEqual(resp_add.status_code, 302)
+        self.assertEqual(caso_nuevo.gestiones.count(), 2)
+
+
+class ReglaPuntajeTareasVinculadasTests(BaseSGRTestCase):
+    """Verifica el formulario /actividades/ y el cálculo de puntaje para tareas de Delegado vs autoasignadas."""
+
+    def setUp(self):
+        super().setUp()
+        self.cat_meta = CatalogoMeta.objects.create(
+            codigo="M-VINC-01",
+            nombre="Atenciones territoriales verificadas",
+            cargo_sugerido=self.cargo_gestor,
+            activa=True,
+        )
+        self.asig_meta = AsignacionMeta.objects.create(
+            funcionario=self.func1,
+            trimestre=self.trimestre_abierto,
+            catalogo_meta=self.cat_meta,
+            cantidad_exigida=10,
+            ponderacion=100,
+        )
+        self.tarea_delegado = Compromiso.objects.create(
+            codigo="TAR-202612-DEL01",
+            titulo="Inspección asignada por Delegado",
+            territorio=self.deleg_a,
+            sector=self.terr_a,
+            responsable=self.func1,
+            creado_por=self.sup_a,
+            estado="Pendiente",
+            en_tubo=True,
+            area="Tubo de trabajo",
+            solicitante="Delegado A",
+            fecha=self.hoy,
+            plazo="5 días",
+            fecha_limite=self.hoy + timedelta(days=5),
+        )
+        self.tarea_auto = Compromiso.objects.create(
+            codigo="AUTO-202612-PRO01",
+            titulo="Recordatorio autoasignado por funcionario",
+            territorio=self.deleg_a,
+            sector=self.terr_a,
+            responsable=self.func1,
+            creado_por=self.func1,
+            estado="Pendiente",
+            en_tubo=True,
+            area="Tarea autogestionada",
+            solicitante=self.func1.get_full_name() or self.func1.username,
+            fecha=self.hoy,
+            plazo="5 días",
+            fecha_limite=self.hoy + timedelta(days=5),
+        )
+
+    def test_formulario_actividades_sin_checkbox_delegado_y_con_aviso_autoasignada(self):
+        self.client.force_login(self.func1)
+
+        # Vista base: sin checkbox manual de Delegado y aviso oculto por defecto
+        resp = self.client.get(reverse("principal:actividades"))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+        self.assertNotIn('id="check-delegado"', html)
+        self.assertNotIn('name="es_usuario_delegado"', html)
+        self.assertNotIn("El solicitante es el propio Delegado", html)
+        self.assertIn('id="aviso-tarea-autoasignada"', html)
+        self.assertIn(
+            "Esta tarea fue autoasignada por ti mismo, por lo que se registrará como respaldo pero no contabilizará puntaje.",
+            html,
+        )
+        self.assertIn(f'value="{self.tarea_auto.id}"', html)
+        self.assertIn('data-autogestionada="true"', html)
+        self.assertIn('data-autogestionada="false"', html)
+        self.assertRegex(
+            html,
+            r'id="aviso-tarea-autoasignada"[^>]*class="[^"]*d-none[^"]*"',
+        )
+
+        # Preselección desde /panel/ de tarea autoasignada: el aviso se renderiza visible (sin d-none)
+        resp_auto = self.client.get(
+            reverse("principal:actividades"),
+            {"compromiso": self.tarea_auto.id},
+        )
+        self.assertEqual(resp_auto.status_code, 200)
+        html_auto = resp_auto.content.decode("utf-8")
+        self.assertNotRegex(
+            html_auto,
+            r'id="aviso-tarea-autoasignada"[^>]*class="[^"]*d-none[^"]*"',
+        )
+
+        # Preselección de tarea asignada por Delegado: el aviso permanece oculto (con d-none)
+        resp_del = self.client.get(
+            reverse("principal:actividades"),
+            {"compromiso": self.tarea_delegado.id},
+        )
+        self.assertEqual(resp_del.status_code, 200)
+        html_del = resp_del.content.decode("utf-8")
+        self.assertRegex(
+            html_del,
+            r'id="aviso-tarea-autoasignada"[^>]*class="[^"]*d-none[^"]*"',
+        )
+
+    def test_actividad_vinculada_a_tarea_de_delegado_suma_puntaje_al_aprobarse(self):
+        self.client.force_login(self.func1)
+        resp_post = self.client.post(
+            reverse("principal:actividades"),
+            {
+                "fecha": self.hoy.isoformat(),
+                "asignacion_meta_id": str(self.asig_meta.id),
+                "actividad": self.tarea_delegado.titulo,
+                "accion": "Inspección realizada y resuelta con junta de vecinos",
+                "contacto": "Marta Morales",
+                "telefono": "+56977776666",
+                "sector_id": str(self.terr_a.id),
+                "compromiso_existente_id": str(self.tarea_delegado.id),
+                # Incluso si se enviara el parámetro heredado, el backend lo ignora
+                "es_usuario_delegado": "on",
+                "fotografia": _archivo_png("delegado_ok.png"),
+            },
+        )
+        self.assertEqual(resp_post.status_code, 302)
+
+        ev = Evidencia.objects.get(compromiso_vinculado=self.tarea_delegado)
+        self.assertFalse(ev.es_usuario_delegado)
+        self.assertEqual(motivos_sin_puntaje_evidencia(ev), [])
+        self.assertEqual(ev.puntaje_valido, 0)  # aún pendiente de aprobación
+
+        # El Delegado aprueba la evidencia
+        self.client.force_login(self.sup_a)
+        resp_apr = self.client.post(
+            reverse("principal:verificacion"),
+            {
+                "tipo_registro": "evidencia",
+                "registro_id": ev.id,
+                "nuevo_estado": "Aprobada",
+                "observacion": "Trabajo conforme",
+            },
+        )
+        self.assertEqual(resp_apr.status_code, 302)
+
+        ev.refresh_from_db()
+        self.assertEqual(ev.estado, "Aprobada")
+        self.assertEqual(ev.puntaje_valido, 1)
+
+        resumen = calcular_resumen_funcionario(
+            self.func1,
+            self.trimestre_abierto.fecha_inicio,
+            self.trimestre_abierto.fecha_termino,
+            hoy=self.hoy,
+        )
+        self.assertEqual(resumen["ev_puntaje_valido"], 1)
+        self.assertEqual(resumen["porcentaje_avance"], 10.0)
+
+    def test_actividad_vinculada_a_tarea_autoasignada_se_guarda_pero_no_suma_puntaje(self):
+        self.client.force_login(self.func1)
+        total_comp_antes = Compromiso.objects.count()
+        resp_post = self.client.post(
+            reverse("principal:actividades"),
+            {
+                "fecha": self.hoy.isoformat(),
+                "asignacion_meta_id": str(self.asig_meta.id),
+                "actividad": self.tarea_auto.titulo,
+                "accion": "Gestión de respaldo propio ejecutada",
+                "contacto": "Carlos Muñoz",
+                "telefono": "+56955554444",
+                "sector_id": str(self.terr_a.id),
+                "compromiso_existente_id": str(self.tarea_auto.id),
+                # Incluso si el cliente intentara activar crear_compromiso al mismo tiempo, prima el vínculo existente
+                "crear_compromiso": "on",
+                "fotografia": _archivo_png("auto_respaldo.png"),
+            },
+        )
+        self.assertEqual(resp_post.status_code, 302)
+        self.assertEqual(Compromiso.objects.count(), total_comp_antes)
+
+        ev = Evidencia.objects.get(compromiso_vinculado=self.tarea_auto)
+        self.assertEqual(ev.funcionario, self.func1)
+        self.assertIn("Autogestionada · Sin puntaje", motivos_sin_puntaje_evidencia(ev))
+
+        # Sigue visible para seguimiento en Mis Evidencias (sin checkbox manual de Delegado)
+        resp_evis = self.client.get(reverse("principal:evidencias"))
+        self.assertEqual(resp_evis.status_code, 200)
+        self.assertContains(resp_evis, ev.codigo)
+        self.assertNotContains(resp_evis, 'name="es_usuario_delegado"')
+
+        # Incluso después de aprobada por el Delegado, no contabiliza puntaje
+        self.client.force_login(self.sup_a)
+        self.client.post(
+            reverse("principal:verificacion"),
+            {
+                "tipo_registro": "evidencia",
+                "registro_id": ev.id,
+                "nuevo_estado": "Aprobada",
+                "observacion": "Respaldo revisado",
+            },
+        )
+        ev.refresh_from_db()
+        self.assertEqual(ev.estado, "Aprobada")
+        self.assertEqual(ev.puntaje_valido, 0)
+
+        resumen = calcular_resumen_funcionario(
+            self.func1,
+            self.trimestre_abierto.fecha_inicio,
+            self.trimestre_abierto.fecha_termino,
+            hoy=self.hoy,
+        )
+        self.assertEqual(resumen["ev_puntaje_valido"], 0)
+        self.assertEqual(resumen["porcentaje_avance"], 0.0)
+
+
+class ModalesAreaSocialYMetasActividadesTests(BaseSGRTestCase):
+    """Pruebas para scroll interno de modales de Área Social y filtro/coherencia estricta de metas."""
+
+    def setUp(self):
+        super().setUp()
+        self.cargo_social, _ = Cargo.objects.get_or_create(
+            nombre="Trabajador Social Test",
+            defaults={"es_area_social": True, "meta_minima_porcentaje": 80, "activo": True},
+        )
+        self.func_social = self._crear_usuario(
+            "social.metas.test",
+            "social.metas@laserena.cl",
+            self.g_func,
+            self.deleg_a,
+        )
+        self.func_social.perfil.cargo = self.cargo_social
+        self.func_social.perfil.save(update_fields=["cargo"])
+        # Meta legacy que antes se filtraba como fallback
+        self.meta_legacy = Meta.objects.create(
+            cargo=self.cargo_gestor,
+            nombre="podar arboles",
+            valor_objetivo=20,
+            ponderacion=60,
+            vigente=True,
+        )
+        self.cat_territorial = CatalogoMeta.objects.create(
+            codigo="M-TER-01",
+            nombre="Podar árboles y áreas verdes",
+            cargo_sugerido=self.cargo_gestor,
+            activa=True,
+        )
+        self.cat_social = CatalogoMeta.objects.create(
+            codigo="M-SOC-01",
+            nombre="Orientaciones sociales resueltas",
+            cargo_sugerido=self.cargo_social,
+            activa=True,
+        )
+        self.cat_transversal = CatalogoMeta.objects.create(
+            codigo="M-TRV-01",
+            nombre="Meta transversal de calidad",
+            cargo_sugerido=None,
+            activa=True,
+        )
+        self.asig_territorial_func1 = AsignacionMeta.objects.create(
+            funcionario=self.func1,
+            trimestre=self.trimestre_abierto,
+            catalogo_meta=self.cat_territorial,
+            cantidad_exigida=15,
+            ponderacion=60,
+        )
+
+    def test_modales_area_social_tienen_scroll_interno_y_footer_visible(self):
+        caso = CasoSocial.objects.create(
+            codigo="SOC-SCR-01",
+            rut="15.111.222-3",
+            usuario_nombre="Elena Vargas",
+            telefono="+56912340000",
+            funcionario=self.func_social,
+            delegacion=self.deleg_a,
+        )
+        self.client.force_login(self.func_social)
+        resp = self.client.get(reverse("principal:area_social"))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+
+        self.assertIn(".modal-area-social .modal-body", html)
+        self.assertIn("overflow-y: auto;", html)
+        self.assertIn("max-height: calc(100vh - 200px);", html)
+        self.assertIn(f'class="modal fade modal-area-social" id="modalExpediente{caso.id}"', html)
+        self.assertIn('class="modal fade modal-area-social" id="modalNuevoExpediente"', html)
+        self.assertIn(
+            f'<form method="post" action="{reverse("principal:crear_caso_social")}" enctype="multipart/form-data" class="modal-content border-0 shadow rounded-4">',
+            html,
+        )
+        self.assertIn("Guardar Nuevo Caso", html)
+
+    def test_actividades_sin_metas_asignadas_no_muestra_metas_ajenas_ni_fallback_legacy(self):
+        self.client.force_login(self.func_social)
+        resp = self.client.get(reverse("principal:actividades"))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+
+        self.assertEqual(list(resp.context["asignaciones_meta"]), [])
+        self.assertNotIn("podar arboles", html)
+        self.assertNotIn("Podar árboles y áreas verdes", html)
+        self.assertNotIn('name="meta_id"', html)
+        self.assertIn("Aún no tienes metas asignadas para este trimestre", html)
+
+    def test_actividades_filtra_solo_metas_propias_trimestre_activo_y_area_compatible(self):
+        trim_otro = Trimestre.objects.create(
+            codigo="2026-Q3-OTRO",
+            nombre="Trimestre Anterior",
+            fecha_inicio=date(2026, 7, 1),
+            fecha_termino=date(2026, 9, 30),
+            dias_computables=60,
+            tope_maximo_porcentaje=120,
+            cerrado=False,
+        )
+        asig_otro_trim = AsignacionMeta.objects.create(
+            funcionario=self.func_social,
+            trimestre=trim_otro,
+            catalogo_meta=self.cat_social,
+            cantidad_exigida=8,
+            ponderacion=50,
+        )
+        # Dato inconsistente directo en BD (meta territorial asignada a funcionario social)
+        asig_area_incompatible = AsignacionMeta.objects.create(
+            funcionario=self.func_social,
+            trimestre=self.trimestre_abierto,
+            catalogo_meta=self.cat_territorial,
+            cantidad_exigida=10,
+            ponderacion=30,
+        )
+        asig_social_ok = AsignacionMeta.objects.create(
+            funcionario=self.func_social,
+            trimestre=self.trimestre_abierto,
+            catalogo_meta=self.cat_social,
+            cantidad_exigida=12,
+            ponderacion=40,
+        )
+        asig_transversal_ok = AsignacionMeta.objects.create(
+            funcionario=self.func_social,
+            trimestre=self.trimestre_abierto,
+            catalogo_meta=self.cat_transversal,
+            cantidad_exigida=5,
+            ponderacion=30,
+        )
+
+        self.client.force_login(self.func_social)
+        resp = self.client.get(reverse("principal:actividades"))
+        self.assertEqual(resp.status_code, 200)
+        asig_ids = [a.id for a in resp.context["asignaciones_meta"]]
+
+        self.assertIn(asig_social_ok.id, asig_ids)
+        self.assertIn(asig_transversal_ok.id, asig_ids)
+        self.assertNotIn(asig_otro_trim.id, asig_ids)
+        self.assertNotIn(asig_area_incompatible.id, asig_ids)
+        self.assertNotIn(self.asig_territorial_func1.id, asig_ids)
+
+    def test_actividades_post_valida_pertenencia_trimestre_y_area_de_asignacion_meta(self):
+        trim_anterior = Trimestre.objects.create(
+            codigo="2026-Q3-CERR",
+            nombre="Trimestre Cerrado",
+            fecha_inicio=date(2026, 7, 1),
+            fecha_termino=date(2026, 9, 30),
+            dias_computables=60,
+            tope_maximo_porcentaje=120,
+            cerrado=True,
+        )
+        asig_social_cerrada = AsignacionMeta.objects.create(
+            funcionario=self.func_social,
+            trimestre=trim_anterior,
+            catalogo_meta=self.cat_social,
+            cantidad_exigida=10,
+            ponderacion=50,
+        )
+        asig_incomp = AsignacionMeta.objects.create(
+            funcionario=self.func_social,
+            trimestre=self.trimestre_abierto,
+            catalogo_meta=self.cat_territorial,
+            cantidad_exigida=10,
+            ponderacion=50,
+        )
+
+        self.client.force_login(self.func_social)
+        # 1) Asignación ajena (de func1) -> bloqueada
+        self.client.post(
+            reverse("principal:actividades"),
+            {
+                "fecha": self.hoy.isoformat(),
+                "asignacion_meta_id": str(self.asig_territorial_func1.id),
+                "actividad": "Intento meta ajena",
+                "accion": "Debe rechazarse",
+                "fotografia": _archivo_png("ajena.png"),
+            },
+        )
+        # 2) Asignación de trimestre cerrado -> bloqueada
+        self.client.post(
+            reverse("principal:actividades"),
+            {
+                "fecha": self.hoy.isoformat(),
+                "asignacion_meta_id": str(asig_social_cerrada.id),
+                "actividad": "Intento meta cerrada",
+                "accion": "Debe rechazarse",
+                "fotografia": _archivo_png("cerrada.png"),
+            },
+        )
+        # 3) Asignación de área incompatible -> bloqueada
+        self.client.post(
+            reverse("principal:actividades"),
+            {
+                "fecha": self.hoy.isoformat(),
+                "asignacion_meta_id": str(asig_incomp.id),
+                "actividad": "Intento meta incompatible",
+                "accion": "Debe rechazarse",
+                "fotografia": _archivo_png("incomp.png"),
+            },
+        )
+        # 4) Meta legacy (meta_id) -> bloqueada
+        self.client.post(
+            reverse("principal:actividades"),
+            {
+                "fecha": self.hoy.isoformat(),
+                "meta_id": str(self.meta_legacy.id),
+                "actividad": "Intento meta legacy",
+                "accion": "Debe rechazarse",
+                "fotografia": _archivo_png("legacy.png"),
+            },
+        )
+        self.assertEqual(Evidencia.objects.filter(funcionario=self.func_social).count(), 0)
+
+        # 5) Asignación propia, activa y compatible -> aceptada
+        asig_valida = AsignacionMeta.objects.create(
+            funcionario=self.func_social,
+            trimestre=self.trimestre_abierto,
+            catalogo_meta=self.cat_social,
+            cantidad_exigida=10,
+            ponderacion=50,
+        )
+        resp_ok = self.client.post(
+            reverse("principal:actividades"),
+            {
+                "fecha": self.hoy.isoformat(),
+                "asignacion_meta_id": str(asig_valida.id),
+                "actividad": "Orientación válida",
+                "accion": "Atención completada",
+                "contacto": "Luis Tapia",
+                "telefono": "+56911112222",
+                "fotografia": _archivo_png("valida.png"),
+            },
+        )
+        self.assertEqual(resp_ok.status_code, 302)
+        ev = Evidencia.objects.get(funcionario=self.func_social)
+        self.assertEqual(ev.asignacion_meta_id, asig_valida.id)
+
+    def test_asignacion_meta_form_y_carga_masiva_respetan_coherencia_area_social_vs_territorial(self):
+        # Formulario manual bloquea meta territorial -> funcionario social
+        form_ter_a_soc = AsignacionMetaForm(
+            data={
+                "funcionario": self.func_social.id,
+                "trimestre": self.trimestre_abierto.id,
+                "catalogo_meta": self.cat_territorial.id,
+                "cantidad_exigida": 10,
+                "ponderacion": 50,
+                "tope_cumplimiento": 120,
+            }
+        )
+        self.assertFalse(form_ter_a_soc.is_valid())
+        self.assertIn("catalogo_meta", form_ter_a_soc.errors)
+
+        # Formulario manual bloquea meta social -> funcionario territorial
+        form_soc_a_ter = AsignacionMetaForm(
+            data={
+                "funcionario": self.func1.id,
+                "trimestre": self.trimestre_abierto.id,
+                "catalogo_meta": self.cat_social.id,
+                "cantidad_exigida": 10,
+                "ponderacion": 40,
+                "tope_cumplimiento": 120,
+            }
+        )
+        self.assertFalse(form_soc_a_ter.is_valid())
+        self.assertIn("catalogo_meta", form_soc_a_ter.errors)
+
+        # Formulario manual SÍ permite meta transversal para ambos
+        form_transversal = AsignacionMetaForm(
+            data={
+                "funcionario": self.func_social.id,
+                "trimestre": self.trimestre_abierto.id,
+                "catalogo_meta": self.cat_transversal.id,
+                "cantidad_exigida": 5,
+                "ponderacion": 40,
+                "tope_cumplimiento": 120,
+            }
+        )
+        self.assertTrue(form_transversal.is_valid(), form_transversal.errors)
+
+        # Carga masiva clonando trimestre origen omite metas incompatibles por área y conserva compatibles/transversales
+        trim_origen = Trimestre.objects.create(
+            codigo="2026-Q3-ORIG",
+            nombre="Trimestre Origen",
+            fecha_inicio=date(2026, 7, 1),
+            fecha_termino=date(2026, 9, 30),
+            dias_computables=60,
+            tope_maximo_porcentaje=120,
+            cerrado=True,
+        )
+        AsignacionMeta.objects.create(
+            funcionario=self.func_social,
+            trimestre=trim_origen,
+            catalogo_meta=self.cat_territorial,
+            cantidad_exigida=10,
+            ponderacion=50,
+        )
+        AsignacionMeta.objects.create(
+            funcionario=self.func_social,
+            trimestre=trim_origen,
+            catalogo_meta=self.cat_social,
+            cantidad_exigida=10,
+            ponderacion=50,
+        )
+        self.client.force_login(self.coord)
+        self.client.post(
+            reverse("principal:cargar_metas_periodo"),
+            {
+                "trimestre_id": str(self.trimestre_abierto.id),
+                "trimestre_origen_id": str(trim_origen.id),
+            },
+        )
+        cats_social = list(
+            AsignacionMeta.objects.filter(
+                funcionario=self.func_social,
+                trimestre=self.trimestre_abierto,
+            ).values_list("catalogo_meta_id", flat=True)
+        )
+        self.assertIn(self.cat_social.id, cats_social)
+        self.assertNotIn(self.cat_territorial.id, cats_social)

@@ -20,7 +20,13 @@ from .models import (
 )
 from django.core.exceptions import ValidationError
 
-from .reglas import normalizar_rut, validar_trimestre_abierto
+from .delegaciones_canonicas import (
+    clave_equivalencia_delegacion,
+    construir_mapa_cargos_por_rol,
+    es_cargo_compatible_con_rol,
+    mensaje_incompatibilidad_rol_cargo,
+)
+from .reglas import meta_compatible_con_funcionario, normalizar_rut, validar_trimestre_abierto
 
 ROLES_BASE_SISTEMA = {"Funcionario", "Delegado", "Coordinador", "Administrador"}
 
@@ -30,11 +36,11 @@ class UsuarioCRUDForm(forms.ModelForm):
         widget=forms.PasswordInput(
             attrs={
                 "class": "form-control",
-                "placeholder": "Contraseña temporal (en edición dejar vacío para mantener)",
+                "autocomplete": "new-password",
             }
         ),
-        label="Contraseña temporal",
-        required=False,
+        label="Contraseña de Acceso",
+        required=True,
     )
 
     grupo = forms.ModelChoiceField(
@@ -99,6 +105,11 @@ class UsuarioCRUDForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
 
         if self.instance and self.instance.pk:
+            self.fields["password"].required = False
+            self.fields["password"].help_text = "Dejar vacío para mantener la contraseña actual."
+            self.fields["password"].widget.attrs["placeholder"] = "Dejar vacío para mantener la contraseña actual."
+            self.fields["password"].widget.attrs.pop("required", None)
+
             perfil = getattr(self.instance, "perfil", None)
 
             if perfil:
@@ -112,6 +123,15 @@ class UsuarioCRUDForm(forms.ModelForm):
 
             if grupo_actual:
                 self.fields["grupo"].initial = grupo_actual
+        else:
+            self.fields["password"].required = True
+            self.fields["password"].help_text = "Ingresa la contraseña inicial de acceso para el usuario."
+            self.fields["password"].widget.attrs["placeholder"] = (
+                "Ingresa la contraseña inicial de acceso para el usuario."
+            )
+            self.fields["password"].error_messages["required"] = (
+                "Ingresa la contraseña inicial de acceso para el usuario."
+            )
 
     def clean_email(self):
         email = (self.cleaned_data.get("email") or "").strip().lower()
@@ -142,6 +162,26 @@ class UsuarioCRUDForm(forms.ModelForm):
 
         return raw_password
 
+    def clean(self):
+        cleaned = super().clean()
+        grupo = cleaned.get("grupo")
+        cargo = cleaned.get("cargo")
+
+        if grupo and cargo and not es_cargo_compatible_con_rol(grupo.name, cargo):
+            self.add_error(
+                "cargo",
+                mensaje_incompatibilidad_rol_cargo(grupo.name, cargo),
+            )
+
+        return cleaned
+
+    def mapa_cargos_por_rol(self) -> dict[str, dict]:
+        """Devuelve el mapa de cargos compatibles por rol para el filtrado dinámico en frontend."""
+        return construir_mapa_cargos_por_rol(
+            self.fields["grupo"].queryset,
+            self.fields["cargo"].queryset,
+        )
+
     def save(self, commit=True):
         es_nuevo = self.instance.pk is None
 
@@ -166,18 +206,28 @@ class UsuarioCRUDForm(forms.ModelForm):
             if es_nuevo:
                 exigir_cambio = True
 
+            es_delegado = self.cleaned_data["grupo"].name == "Delegado"
             perfil, created = PerfilUsuario.objects.get_or_create(
                 usuario=usuario,
                 defaults={
                     "delegacion": self.cleaned_data["delegacion"],
                     "cargo": self.cleaned_data["cargo"],
+                    "es_delegado": es_delegado,
                     "debe_cambiar_clave": exigir_cambio,
                 },
             )
 
             if not created:
-                perfil.delegacion = self.cleaned_data["delegacion"]
+                delegacion_nueva = self.cleaned_data["delegacion"]
+                if (
+                    perfil.territorio_id
+                    and perfil.territorio
+                    and perfil.territorio.delegacion_id != delegacion_nueva.id
+                ):
+                    perfil.territorio = None
+                perfil.delegacion = delegacion_nueva
                 perfil.cargo = self.cleaned_data["cargo"]
+                perfil.es_delegado = es_delegado
 
                 if (
                     raw_password
@@ -300,7 +350,7 @@ class DelegacionForm(forms.ModelForm):
         model = Delegacion
         fields = ["nombre", "activa"]
         widgets = {
-            "nombre": forms.TextInput(attrs={"class": "form-control", "placeholder": "Ej: Delegación Las Compañías"}),
+            "nombre": forms.TextInput(attrs={"class": "form-control", "placeholder": "Ej: Las Compañías"}),
             "activa": forms.CheckboxInput(attrs={"class": "form-check-input"}),
         }
 
@@ -308,6 +358,14 @@ class DelegacionForm(forms.ModelForm):
         nombre = (self.cleaned_data.get("nombre") or "").strip()
         if Delegacion.objects.filter(nombre__iexact=nombre).exclude(pk=self.instance.pk).exists():
             raise forms.ValidationError("Ya existe una delegación registrada con este nombre.")
+        clave_nueva = clave_equivalencia_delegacion(nombre)
+        if clave_nueva:
+            for existente in Delegacion.objects.exclude(pk=self.instance.pk).only("id", "nombre"):
+                if clave_equivalencia_delegacion(existente.nombre) == clave_nueva:
+                    raise forms.ValidationError(
+                        f"Ya existe una delegación equivalente registrada ('{existente.nombre}'). "
+                        "Evita crear duplicados con distinto prefijo."
+                    )
         return nombre
 
 
@@ -521,7 +579,11 @@ class AsignacionMetaForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["catalogo_meta"].queryset = CatalogoMeta.objects.filter(activa=True).order_by("codigo")
+        self.fields["catalogo_meta"].queryset = (
+            CatalogoMeta.objects.filter(activa=True)
+            .select_related("cargo_sugerido")
+            .order_by("codigo")
+        )
         self.fields["trimestre"].queryset = Trimestre.objects.all().order_by("-fecha_inicio")
 
     def clean_cantidad_exigida(self):
@@ -554,6 +616,15 @@ class AsignacionMetaForm(forms.ModelForm):
                 )
             except ValidationError as exc:
                 self.add_error("trimestre", " ".join(exc.messages))
+
+        if funcionario and catalogo_meta and not meta_compatible_con_funcionario(catalogo_meta, funcionario):
+            area_func = "Área Social" if funcionario.perfil.cargo.es_area_social else "Gestión Territorial"
+            area_meta = "Área Social" if catalogo_meta.cargo_sugerido.es_area_social else "Gestión Territorial"
+            self.add_error(
+                "catalogo_meta",
+                f"No se puede asignar una meta de {area_meta} a un funcionario de {area_func}. "
+                "Seleccione una meta de su área o una meta transversal (sin cargo sugerido).",
+            )
 
         if funcionario and trimestre and catalogo_meta:
             duplicado = (

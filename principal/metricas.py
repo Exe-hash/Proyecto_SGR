@@ -398,9 +398,10 @@ def calcular_resumen_funcionario(
         "Rechazado": compromisos_qs.filter(estado="Rechazado").count(),
     }
     compromisos_vencer = (
-        compromisos_qs.exclude(estado__in=["Completado", "Rechazado"])
-        .select_related("territorio")
-        .order_by("fecha_limite", "fecha")[:6]
+        Compromiso.objects.filter(responsable=usuario)
+        .exclude(estado__in=["Completado", "Rechazado"])
+        .select_related("territorio", "sector")
+        .order_by("fecha_limite", "fecha")
     )
 
 

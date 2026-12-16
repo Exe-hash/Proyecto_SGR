@@ -166,9 +166,16 @@ Variables que debe entregar la vista (pendiente de implementar en views.py):
             <td class="ps-4 fw-semibold text-nowrap">{{ tarea.codigo }}</td>
             <td style="min-width: 220px;">
             <strong class="d-block">{{ tarea.titulo }}</strong>
-            {% if tarea.es_autogestionada %}
-            <span class="badge bg-light text-secondary border my-1">Autogestionada · Sin puntaje</span>
-            {% endif %}
+            <div class="d-flex flex-wrap gap-1 my-1">
+              {% if tarea.en_tubo %}
+              <span class="badge bg-primary-subtle text-primary border border-primary-subtle">En el Tubo</span>
+              {% else %}
+              <span class="badge bg-secondary-subtle text-dark border">Asignación directa</span>
+              {% endif %}
+              {% if tarea.es_autogestionada %}
+              <span class="badge bg-light text-secondary border">Autogestionada · Sin puntaje</span>
+              {% endif %}
+            </div>
             <small class="text-muted d-block">{{ tarea.descripcion|truncatechars:80 }}</small>
             </td>
             <td>{{ tarea.funcionario }}</td>
@@ -212,7 +219,8 @@ Variables que debe entregar la vista (pendiente de implementar en views.py):
                         data-funcionario-id="{{ tarea.funcionario_id }}"
                         data-territorio-id="{{ tarea.territorio_id|default:'' }}"
                         data-prioridad="{{ tarea.prioridad }}"
-                        data-fecha-limite="{{ tarea.fecha_limite|date:'Y-m-d' }}">
+                        data-fecha-limite="{{ tarea.fecha_limite|date:'Y-m-d' }}"
+                        data-en-tubo="{% if tarea.en_tubo %}1{% else %}0{% endif %}">
                 Reasignar / Editar
                 </button>
             {% else %}
@@ -250,7 +258,10 @@ Variables que debe entregar la vista (pendiente de implementar en views.py):
             <select id="asignarFuncionario" name="funcionario_id" class="form-select" required>
                 <option value="" selected disabled>Selecciona un funcionario</option>
                 {% for f in funcionarios %}
-                <option value="{{ f.id }}">{{ f.nombre }} — {{ f.cargo }}</option>
+                <option value="{{ f.id }}"
+                        data-delegacion-id="{{ f.delegacion_id|default:'' }}"
+                        data-delegacion-nombre="{{ f.delegacion_nombre|default:'' }}"
+                        data-territorio-id="{{ f.territorio_id|default:'' }}">{{ f.nombre }} — {{ f.cargo }}{% if f.delegacion_nombre %} ({{ f.delegacion_nombre }}){% endif %}</option>
                 {% endfor %}
             </select>
             </div>
@@ -259,9 +270,10 @@ Variables que debe entregar la vista (pendiente de implementar en views.py):
             <select id="asignarTerritorio" name="territorio_id" class="form-select">
                 <option value="" selected>Sin territorio específico</option>
                 {% for t in territorios %}
-                <option value="{{ t.id }}">{{ t.nombre }}</option>
+                <option value="{{ t.id }}" data-delegacion-id="{{ t.delegacion_id }}">{{ t.nombre }}</option>
                 {% endfor %}
             </select>
+            <small id="asignarTerritorioHint" class="text-muted">Se filtrará automáticamente según la delegación del funcionario.</small>
             </div>
             <div class="col-12">
             <label for="asignarTitulo" class="form-label fw-semibold">Título <span class="text-danger">*</span></label>
@@ -286,9 +298,9 @@ Variables que debe entregar la vista (pendiente de implementar en views.py):
             </div>
             <div class="col-12">
             <div class="form-check">
-                <input class="form-check-input" type="checkbox" id="asignarTubo" name="ingresa_al_tubo" value="1" checked>
+                <input class="form-check-input" type="checkbox" id="asignarTubo" name="en_tubo" value="1" checked>
                 <label class="form-check-label" for="asignarTubo">
-                Mostrar también en el Tubo de Seguimiento de la delegación
+                Agregar al Tubo de Seguimiento de la delegación
                 </label>
             </div>
             </div>
@@ -310,6 +322,7 @@ Variables que debe entregar la vista (pendiente de implementar en views.py):
     <form method="post" action="{% url 'principal:asignar_tareas' %}">
         {% csrf_token %}
         <input type="hidden" name="accion" value="editar">
+        <input type="hidden" name="en_tubo_presente" value="1">
         <input type="hidden" name="tarea_id" id="editarTareaId">
         <div class="modal-header border-0 pb-0">
         <h5 class="modal-title fw-bold" id="modalEditarTareaLabel">
@@ -323,7 +336,10 @@ Variables que debe entregar la vista (pendiente de implementar en views.py):
             <label for="editarFuncionario" class="form-label fw-semibold">Funcionario <span class="text-danger">*</span></label>
             <select id="editarFuncionario" name="funcionario_id" class="form-select" required>
                 {% for f in funcionarios %}
-                <option value="{{ f.id }}">{{ f.nombre }} — {{ f.cargo }}</option>
+                <option value="{{ f.id }}"
+                        data-delegacion-id="{{ f.delegacion_id|default:'' }}"
+                        data-delegacion-nombre="{{ f.delegacion_nombre|default:'' }}"
+                        data-territorio-id="{{ f.territorio_id|default:'' }}">{{ f.nombre }} — {{ f.cargo }}{% if f.delegacion_nombre %} ({{ f.delegacion_nombre }}){% endif %}</option>
                 {% endfor %}
             </select>
             </div>
@@ -332,9 +348,10 @@ Variables que debe entregar la vista (pendiente de implementar en views.py):
             <select id="editarTerritorio" name="territorio_id" class="form-select">
                 <option value="">Sin territorio específico</option>
                 {% for t in territorios %}
-                <option value="{{ t.id }}">{{ t.nombre }}</option>
+                <option value="{{ t.id }}" data-delegacion-id="{{ t.delegacion_id }}">{{ t.nombre }}</option>
                 {% endfor %}
             </select>
+            <small id="editarTerritorioHint" class="text-muted">Se filtrará automáticamente según la delegación del funcionario.</small>
             </div>
             <div class="col-12">
             <label for="editarTitulo" class="form-label fw-semibold">Título <span class="text-danger">*</span></label>
@@ -358,6 +375,14 @@ Variables que debe entregar la vista (pendiente de implementar en views.py):
               <input type="date" id="editarFecha" class="form-control bg-light" disabled>
               <small class="text-muted">El plazo original no puede modificarse tras crear la tarea.</small>
             </div>
+            <div class="col-12">
+              <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="editarTubo" name="en_tubo" value="1">
+                <label class="form-check-label" for="editarTubo">
+                  Mostrar en el Tubo de Seguimiento de la delegación
+                </label>
+              </div>
+            </div>
         </div>
         </div>
         <div class="modal-footer border-0 pt-0">
@@ -370,25 +395,145 @@ Variables que debe entregar la vista (pendiente de implementar en views.py):
 </div>
 
 <script>
-
 document.addEventListener("DOMContentLoaded", function () {
-    var modal = document.getElementById("modalEditarTarea");
-    if (!modal) return;
+    function capturarOpcionesTerritorio(selectTerr) {
+        if (!selectTerr) return [];
+        return Array.from(selectTerr.options).map(function (opt) {
+            return {
+                value: opt.value,
+                text: opt.textContent,
+                delegacionId: opt.dataset.delegacionId || ""
+            };
+        });
+    }
 
-    modal.addEventListener("show.bs.modal", function (evento) {
-    var boton = evento.relatedTarget;
-    if (!boton) return;
-    var d = boton.dataset;
+    function contarDelegacionesDistintas(opcionesBase) {
+        var vistas = {};
+        var total = 0;
+        opcionesBase.forEach(function (item) {
+            if (item.value !== "" && item.delegacionId && !vistas[item.delegacionId]) {
+                vistas[item.delegacionId] = true;
+                total += 1;
+            }
+        });
+        return total;
+    }
 
-    document.getElementById("editarTareaId").value = d.tareaId || "";
-    document.getElementById("editarTareaCodigo").textContent = d.tareaCodigo ? "(" + d.tareaCodigo + ")" : "";
-    document.getElementById("editarTitulo").value = d.tareaTitulo || "";
-    document.getElementById("editarDescripcion").value = d.tareaDescripcion || "";
-    document.getElementById("editarFuncionario").value = d.funcionarioId || "";
-    document.getElementById("editarTerritorio").value = d.territorioId || "";
-    document.getElementById("editarPrioridad").value = d.prioridad || "Media";
-    document.getElementById("editarFecha").value = d.fechaLimite || "";
-    });
+    function sincronizarTerritorios(selectFunc, selectTerr, opcionesBase, territorioPreferido, hintEl) {
+        if (!selectFunc || !selectTerr) return;
+        var opcionFunc = selectFunc.options[selectFunc.selectedIndex];
+        var tieneFunc = Boolean(opcionFunc && opcionFunc.value);
+        var delegacionId = tieneFunc ? (opcionFunc.dataset.delegacionId || "") : "";
+        var delegacionNombre = tieneFunc ? (opcionFunc.dataset.delegacionNombre || "") : "";
+        var territorioAsignado = tieneFunc ? (opcionFunc.dataset.territorioId || "") : "";
+        var multiDelegacion = contarDelegacionesDistintas(opcionesBase) > 1;
+
+        selectTerr.innerHTML = "";
+        var filtradas = [];
+        opcionesBase.forEach(function (item) {
+            var esPlaceholder = item.value === "";
+            var pertenece = false;
+            if (delegacionId) {
+                pertenece = item.delegacionId === delegacionId;
+            } else if (!multiDelegacion) {
+                pertenece = true;
+            }
+            if (esPlaceholder || pertenece) {
+                var opt = document.createElement("option");
+                opt.value = item.value;
+                opt.textContent = item.text;
+                if (item.delegacionId) {
+                    opt.dataset.delegacionId = item.delegacionId;
+                }
+                selectTerr.appendChild(opt);
+                if (!esPlaceholder) {
+                    filtradas.push(item.value);
+                }
+            }
+        });
+
+        var valorFinal = "";
+        if (territorioPreferido !== undefined && territorioPreferido !== null) {
+            if (territorioPreferido === "" || filtradas.indexOf(String(territorioPreferido)) !== -1) {
+                valorFinal = String(territorioPreferido);
+            } else if (territorioAsignado && filtradas.indexOf(String(territorioAsignado)) !== -1) {
+                valorFinal = String(territorioAsignado);
+            } else if (filtradas.length > 0) {
+                valorFinal = filtradas[0];
+            }
+        } else if (delegacionId) {
+            if (territorioAsignado && filtradas.indexOf(String(territorioAsignado)) !== -1) {
+                valorFinal = String(territorioAsignado);
+            } else if (filtradas.length > 0) {
+                valorFinal = filtradas[0];
+            }
+        }
+        selectTerr.value = valorFinal;
+
+        if (hintEl) {
+            if (!tieneFunc) {
+                hintEl.textContent = "Selecciona un funcionario para filtrar automáticamente los territorios de su delegación.";
+            } else if (!delegacionId) {
+                hintEl.textContent = "El funcionario seleccionado no tiene delegación asignada.";
+            } else if (filtradas.length > 0) {
+                var etiquetaDel = delegacionNombre ? "de " + delegacionNombre : "de la delegación del funcionario";
+                hintEl.textContent = "Mostrando " + filtradas.length + " territorio" + (filtradas.length === 1 ? "" : "s") + " " + etiquetaDel + ".";
+            } else {
+                var nombreSin = delegacionNombre ? " (" + delegacionNombre + ")" : "";
+                hintEl.textContent = "La delegación del funcionario" + nombreSin + " no tiene territorios activos registrados.";
+            }
+        }
+    }
+
+    var asignarFunc = document.getElementById("asignarFuncionario");
+    var asignarTerr = document.getElementById("asignarTerritorio");
+    var asignarHint = document.getElementById("asignarTerritorioHint");
+    var opcionesAsignarTerr = capturarOpcionesTerritorio(asignarTerr);
+    if (asignarFunc && asignarTerr) {
+        asignarFunc.addEventListener("change", function () {
+            sincronizarTerritorios(asignarFunc, asignarTerr, opcionesAsignarTerr, undefined, asignarHint);
+        });
+        var modalAsignar = document.getElementById("modalAsignarTarea");
+        if (modalAsignar) {
+            modalAsignar.addEventListener("show.bs.modal", function () {
+                sincronizarTerritorios(asignarFunc, asignarTerr, opcionesAsignarTerr, undefined, asignarHint);
+            });
+        }
+    }
+
+    var editarFunc = document.getElementById("editarFuncionario");
+    var editarTerr = document.getElementById("editarTerritorio");
+    var editarHint = document.getElementById("editarTerritorioHint");
+    var opcionesEditarTerr = capturarOpcionesTerritorio(editarTerr);
+    if (editarFunc && editarTerr) {
+        editarFunc.addEventListener("change", function () {
+            sincronizarTerritorios(editarFunc, editarTerr, opcionesEditarTerr, undefined, editarHint);
+        });
+    }
+
+    var modalEditar = document.getElementById("modalEditarTarea");
+    if (modalEditar) {
+        modalEditar.addEventListener("show.bs.modal", function (evento) {
+            var boton = evento.relatedTarget;
+            if (!boton) return;
+            var d = boton.dataset;
+
+            document.getElementById("editarTareaId").value = d.tareaId || "";
+            document.getElementById("editarTareaCodigo").textContent = d.tareaCodigo ? "(" + d.tareaCodigo + ")" : "";
+            document.getElementById("editarTitulo").value = d.tareaTitulo || "";
+            document.getElementById("editarDescripcion").value = d.tareaDescripcion || "";
+            if (editarFunc) {
+                editarFunc.value = d.funcionarioId || "";
+            }
+            sincronizarTerritorios(editarFunc, editarTerr, opcionesEditarTerr, d.territorioId || "", editarHint);
+            document.getElementById("editarPrioridad").value = d.prioridad || "Media";
+            document.getElementById("editarFecha").value = d.fechaLimite || "";
+            var editarTubo = document.getElementById("editarTubo");
+            if (editarTubo) {
+                editarTubo.checked = d.enTubo !== "0";
+            }
+        });
+    }
 });
 </script>
 {% endblock %}

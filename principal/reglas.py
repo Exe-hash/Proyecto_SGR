@@ -4,7 +4,7 @@ from django.core.exceptions import ValidationError
 from django.db.models import Q
 from django.utils import timezone
 
-from .models import Dirigencia, Evidencia, GestionSocial, JuntaVecinos, Trimestre, Vecino
+from .models import AsignacionMeta, Dirigencia, Evidencia, GestionSocial, JuntaVecinos, Trimestre, Vecino
 
 LIMITE_DIARIO_ACTIVIDADES = 7
 
@@ -198,6 +198,73 @@ def obtener_trimestre_para_fecha(fecha_objetivo: date) -> Trimestre | None:
     )
 
 
+def obtener_trimestre_activo(hoy: date | None = None) -> Trimestre | None:
+    """
+    Resuelve el trimestre abierto activo para la fecha actual.
+    - Si la fecha actual pertenece a un trimestre: lo devuelve solo si está abierto (si está cerrado, None).
+    - Si ningún trimestre cubre la fecha actual, retorna el trimestre abierto más reciente.
+    """
+    referencia = hoy or timezone.localdate()
+    trimestre_fecha = obtener_trimestre_para_fecha(referencia)
+    if trimestre_fecha is not None:
+        return trimestre_fecha if not trimestre_fecha.cerrado else None
+    return Trimestre.objects.filter(cerrado=False).order_by("-fecha_inicio").first()
+
+
+def meta_compatible_con_funcionario(catalogo_meta, funcionario) -> bool:
+    """
+    Valida coherencia por área/cargo (Territorial vs. Área Social) entre una meta de catálogo
+    y un funcionario:
+    - Si `catalogo_meta.cargo_sugerido` es None -> meta transversal (compatible con cualquier área).
+    - Si el funcionario tiene cargo asignado: no permite mezclar metas territoriales
+      (`es_area_social=False`) con funcionarios de Área Social (`es_area_social=True`), ni viceversa.
+    """
+    if catalogo_meta is None:
+        return False
+    cargo_meta = getattr(catalogo_meta, "cargo_sugerido", None)
+    if cargo_meta is None:
+        return True
+    perfil = getattr(funcionario, "perfil", None)
+    cargo_func = getattr(perfil, "cargo", None) if perfil else None
+    if cargo_func is None:
+        return True
+    return bool(cargo_meta.es_area_social) == bool(cargo_func.es_area_social)
+
+
+def obtener_asignaciones_meta_activas(
+    usuario,
+    trimestre: Trimestre | None = None,
+    hoy: date | None = None,
+):
+    """
+    Retorna estrictamente las AsignacionMeta activas asignadas a `usuario` en el trimestre activo
+    (abierto) y coherentes con su área (Territorial vs. Área Social o transversales).
+    Sin fallbacks a metas legacy, catálogo general, otros usuarios ni otros trimestres.
+    """
+    trimestre_activo = trimestre if trimestre is not None else obtener_trimestre_activo(hoy=hoy)
+    if trimestre_activo is None or trimestre_activo.cerrado:
+        return AsignacionMeta.objects.none()
+
+    qs = (
+        AsignacionMeta.objects.filter(
+            funcionario=usuario,
+            trimestre=trimestre_activo,
+            trimestre__cerrado=False,
+            catalogo_meta__activa=True,
+        )
+        .select_related("catalogo_meta", "catalogo_meta__cargo_sugerido", "trimestre")
+        .order_by("catalogo_meta__codigo")
+    )
+    perfil = getattr(usuario, "perfil", None)
+    cargo_func = getattr(perfil, "cargo", None) if perfil else None
+    if cargo_func is not None:
+        qs = qs.filter(
+            Q(catalogo_meta__cargo_sugerido__isnull=True)
+            | Q(catalogo_meta__cargo_sugerido__es_area_social=cargo_func.es_area_social)
+        )
+    return qs
+
+
 def normalizar_rut(rut: str | None) -> str:
     """Formatea un RUT chileno a XX.XXX.XXX-Y (compatible con el formateo del frontend)."""
     limpio = "".join(c for c in (rut or "").upper() if c.isdigit() or c == "K")
@@ -255,19 +322,31 @@ def obtener_o_actualizar_vecino(
 
 
 def es_tarea_autogestionada(compromiso) -> bool:
-    """Indica si un Compromiso corresponde a una tarea autogestionada por el propio funcionario (sin puntaje)."""
+    """Indica si un Compromiso corresponde a una tarea autogestionada/autoasignada por el propio funcionario (sin puntaje)."""
     if not compromiso:
         return False
     area_limpia = (getattr(compromiso, "area", "") or "").strip()
     codigo_limpio = (getattr(compromiso, "codigo", "") or "").strip().upper()
-    return area_limpia == AREA_TAREA_AUTOGESTIONADA or codigo_limpio.startswith("AUTO-")
+    if area_limpia == AREA_TAREA_AUTOGESTIONADA or codigo_limpio.startswith("AUTO-"):
+        return True
+    creado_por_id = getattr(compromiso, "creado_por_id", None)
+    responsable_id = getattr(compromiso, "responsable_id", None)
+    if (
+        creado_por_id
+        and responsable_id
+        and creado_por_id == responsable_id
+        and (
+            codigo_limpio.startswith("TAR-")
+            or area_limpia in ("Asignación directa", "Tubo de trabajo")
+        )
+    ):
+        return True
+    return False
 
 
 def motivos_sin_puntaje_evidencia(evidencia: Evidencia) -> list[str]:
     """Devuelve las razones de negocio por las cuales una evidencia no suma puntaje."""
     motivos = []
-    if evidencia.es_usuario_delegado:
-        motivos.append("Solicitante es el Delegado (no contabiliza)")
     if es_tarea_autogestionada(evidencia.compromiso_vinculado):
         motivos.append("Autogestionada · Sin puntaje")
     if evidencia.subtipo_atencion and evidencia.subtipo_atencion.es_coordinacion:

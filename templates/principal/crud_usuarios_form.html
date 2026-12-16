@@ -58,8 +58,13 @@
             </div>
 
             <div class="mb-4">
-              <label class="form-label fw-bold">Contraseña de Acceso</label>
+              <label class="form-label fw-bold" for="{{ form.password.id_for_label }}">
+                Contraseña de Acceso{% if not form.instance.pk %} *{% endif %}
+              </label>
               {{ form.password }}
+              {% if form.password.help_text %}
+                <div class="form-text">{{ form.password.help_text }}</div>
+              {% endif %}
               <div class="text-danger small mt-1">{{ form.password.errors.0 }}</div>
             </div>
 
@@ -78,20 +83,23 @@
             <h5 class="card-title border-bottom pb-3 mb-4">Asignación Operacional</h5>
 
             <div class="mb-4">
-              <label class="form-label fw-bold">Rol en el Sistema *</label>
+              <label class="form-label fw-bold" for="{{ form.grupo.id_for_label }}">Rol en el Sistema *</label>
               {{ form.grupo }}
               <div class="form-text">Define los accesos en la barra lateral.</div>
+              <div class="text-danger small mt-1">{{ form.grupo.errors.0 }}</div>
             </div>
 
             <div class="mb-4">
-              <label class="form-label fw-bold">Delegación Territorial *</label>
+              <label class="form-label fw-bold" for="{{ form.delegacion.id_for_label }}">Delegación Territorial *</label>
               {{ form.delegacion }}
+              <div class="text-danger small mt-1">{{ form.delegacion.errors.0 }}</div>
             </div>
 
             <div class="mb-4">
-              <label class="form-label fw-bold">Cargo Desempeñado *</label>
+              <label class="form-label fw-bold" for="{{ form.cargo.id_for_label }}">Cargo Desempeñado *</label>
               {{ form.cargo }}
-              <div class="form-text">Define las metas e indicadores a evaluar.</div>
+              <div id="cargoAyuda" class="form-text">Define las metas e indicadores a evaluar.</div>
+              <div class="text-danger small mt-1">{{ form.cargo.errors.0 }}</div>
             </div>
 
             
@@ -106,4 +114,131 @@
     </div>
   </form>
 </div>
+
+{{ cargos_por_rol|json_script:"cargos-por-rol-data" }}
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  var selectGrupo = document.getElementById("id_grupo");
+  var selectCargo = document.getElementById("id_cargo");
+  var ayudaCargo = document.getElementById("cargoAyuda");
+  if (!selectGrupo || !selectCargo) return;
+
+  var mapaCargosPorRol = {};
+  var nodoMapa = document.getElementById("cargos-por-rol-data");
+  if (nodoMapa) {
+    try {
+      mapaCargosPorRol = JSON.parse(nodoMapa.textContent || "{}");
+    } catch (e) {
+      mapaCargosPorRol = {};
+    }
+  }
+
+  var opcionesBase = Array.from(selectCargo.options).map(function (opt) {
+    return { value: opt.value, text: opt.textContent };
+  });
+  var opcionVacia = opcionesBase.find(function (item) {
+    return item.value === "";
+  }) || { value: "", text: "---------" };
+
+  function normalizar(txt) {
+    return (txt || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .trim();
+  }
+
+  function rolEsperadoPorTexto(texto) {
+    var norm = normalizar(texto);
+    if (norm.indexOf("delegad") !== -1) return "Delegado";
+    if (norm.indexOf("coordinador") !== -1) return "Coordinador";
+    if (norm.indexOf("administrador") !== -1 || /\badmin\b/.test(norm)) return "Administrador";
+    return "Funcionario";
+  }
+
+  function obtenerConfigRol(grupoId, nombreRol) {
+    if (grupoId && Object.prototype.hasOwnProperty.call(mapaCargosPorRol, grupoId)) {
+      return mapaCargosPorRol[grupoId];
+    }
+    if (!nombreRol) return null;
+    var permitidos = opcionesBase
+      .filter(function (item) {
+        return item.value !== "" && rolEsperadoPorTexto(item.text) === nombreRol;
+      })
+      .map(function (item) {
+        return item.value;
+      });
+    return {
+      rol: nombreRol,
+      cargos: permitidos,
+      ayuda: "Define las metas e indicadores a evaluar."
+    };
+  }
+
+  function renderizarOpciones(lista) {
+    selectCargo.innerHTML = "";
+    lista.forEach(function (item) {
+      var opt = document.createElement("option");
+      opt.value = item.value;
+      opt.textContent = item.text;
+      selectCargo.appendChild(opt);
+    });
+  }
+
+  function sincronizarCargos() {
+    var grupoId = selectGrupo.value;
+    var optRol = selectGrupo.options[selectGrupo.selectedIndex];
+    var nombreRol = grupoId && optRol ? optRol.textContent.trim() : "";
+    var valorPrevio = selectCargo.value;
+
+    if (!grupoId) {
+      renderizarOpciones([{ value: "", text: "-- Seleccione primero un rol --" }]);
+      selectCargo.value = "";
+      if (ayudaCargo) {
+        ayudaCargo.textContent = "Seleccione primero un Rol en el Sistema para ver los cargos compatibles.";
+      }
+      return;
+    }
+
+    var config = obtenerConfigRol(grupoId, nombreRol);
+    var permitidos = (config && Array.isArray(config.cargos)) ? config.cargos : [];
+    var candidatosReales = opcionesBase.filter(function (item) {
+      return item.value !== "" && permitidos.indexOf(item.value) !== -1;
+    });
+
+    if (candidatosReales.length === 0) {
+      renderizarOpciones([{ value: "", text: "-- No hay cargos activos compatibles --" }]);
+      selectCargo.value = "";
+      if (ayudaCargo) {
+        ayudaCargo.textContent =
+          "No existen cargos activos compatibles con el rol " +
+          nombreRol +
+          ". Cree o active uno en Administración → Cargos.";
+      }
+      return;
+    }
+
+    renderizarOpciones([opcionVacia].concat(candidatosReales));
+    var valoresDisponibles = candidatosReales.map(function (item) {
+      return item.value;
+    });
+
+    if (valoresDisponibles.indexOf(valorPrevio) !== -1) {
+      selectCargo.value = valorPrevio;
+    } else if (valoresDisponibles.length === 1) {
+      selectCargo.value = valoresDisponibles[0];
+    } else {
+      selectCargo.value = "";
+    }
+
+    if (ayudaCargo) {
+      ayudaCargo.textContent =
+        (config && config.ayuda) || "Define las metas e indicadores a evaluar.";
+    }
+  }
+
+  selectGrupo.addEventListener("change", sincronizarCargos);
+  sincronizarCargos();
+});
+</script>
 {% endblock %}

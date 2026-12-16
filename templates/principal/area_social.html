@@ -2,18 +2,57 @@
 {% block title %}Área Social | SGR{% endblock %}
 
 {% block content %}
+<style>
+  .modal-area-social .modal-dialog {
+    max-height: calc(100vh - 2rem);
+  }
+  .modal-area-social .modal-content {
+    max-height: calc(100vh - 2rem);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .modal-area-social .modal-header,
+  .modal-area-social .modal-footer {
+    flex-shrink: 0;
+  }
+  .modal-area-social .modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: calc(100vh - 200px);
+    overflow-y: auto;
+  }
+</style>
 <div class="container-fluid px-0">
   <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-4">
     <div>
       <h1 class="mb-1">Historial de Atenciones</h1>
       <p class="text-muted mb-0">Gestión de casos sociales, historial de hasta 3 atenciones por RUT y derivaciones al Tubo</p>
     </div>
+    {% if puede_gestionar_social %}
     <span class="badge {% if actividades_hoy >= limite_diario %}bg-danger{% else %}bg-light text-dark border{% endif %} px-3 py-2 fs-6">
       Hoy: {{ actividades_hoy }} / {{ limite_diario }} actividades
     </span>
+    {% else %}
+    <span class="badge bg-light text-secondary border px-3 py-2 fs-6">
+      Supervisión · Solo lectura
+    </span>
+    {% endif %}
   </div>
 
   {% include "principal/partials/banner_trimestre_cerrado.html" %}
+
+  {% if not puede_gestionar_social %}
+  <div class="alert alert-light border d-flex align-items-center justify-content-between flex-wrap gap-2 py-2 px-3 mb-4 small text-secondary" role="status">
+    <span>
+      <strong>Modo solo lectura (Supervisión):</strong>
+      La creación, edición y derivación de Casos Sociales está reservada exclusivamente a funcionarios del Área Social.
+    </span>
+    {% if puede_verificar_evidencias %}
+    <a href="{% url 'principal:verificacion' %}" class="btn btn-sm btn-outline-secondary fw-semibold">Ir a Verificación</a>
+    {% endif %}
+  </div>
+  {% endif %}
 
   <div class="card shadow-sm border-0 rounded-4 mb-4">
     <div class="card-header bg-white py-3 d-flex flex-wrap justify-content-between align-items-center border-bottom gap-3">
@@ -36,9 +75,11 @@
         {% endif %}
       </form>
 
+      {% if puede_gestionar_social %}
       <button class="btn btn-danger fw-bold shadow-sm" style="background-color: #ad0007; border-color: #ad0007;" {% if not trimestre_cerrado %}data-bs-toggle="modal" data-bs-target="#modalNuevoExpediente"{% endif %} {% if actividades_hoy >= limite_diario or trimestre_cerrado %}disabled{% endif %}>
         + Nuevo Caso Social
       </button>
+      {% endif %}
     </div>
 
     <div class="table-responsive">
@@ -69,7 +110,7 @@
             </td>
             <td class="text-end pe-4">
               <button class="btn btn-sm btn-outline-primary fw-semibold" data-bs-toggle="modal" data-bs-target="#modalExpediente{{ caso.id }}">
-                Ver / Gestionar
+                {% if caso.puede_editar_ciudadano %}Ver / Gestionar{% else %}Ver expediente{% endif %}
               </button>
             </td>
           </tr>
@@ -86,7 +127,7 @@
 
 
 {% for caso in casos %}
-<div class="modal fade" id="modalExpediente{{ caso.id }}" tabindex="-1" aria-hidden="true">
+<div class="modal fade modal-area-social" id="modalExpediente{{ caso.id }}" tabindex="-1" aria-hidden="true">
   <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
     <div class="modal-content border-0 shadow rounded-4">
       <div class="modal-header border-bottom pb-3">
@@ -99,6 +140,7 @@
 
       <div class="modal-body pt-3">
         <h6 class="fw-bold text-secondary mb-3 pb-2 border-bottom">Datos del ciudadano</h6>
+        {% if caso.puede_editar_ciudadano %}
         <form method="post" action="{% url 'principal:editar_caso_social' %}" class="row g-3 mb-4 align-items-end">
           {% csrf_token %}
           <input type="hidden" name="caso_id" value="{{ caso.id }}">
@@ -115,13 +157,27 @@
           <div class="col-md-4">
             <label class="form-label text-muted small mb-1">Teléfono</label>
             <div class="input-group">
-              <input type="text" name="telefono" class="form-control" value="{{ caso.telefono }}" {% if not caso.es_dueno_o_delegado %}disabled{% endif %}>
-              {% if caso.es_dueno_o_delegado %}
+              <input type="text" name="telefono" class="form-control" value="{{ caso.telefono }}">
               <button type="submit" class="btn btn-outline-secondary btn-sm">Guardar</button>
-              {% endif %}
             </div>
           </div>
         </form>
+        {% else %}
+        <div class="row g-3 mb-4 align-items-end">
+          <div class="col-md-4">
+            <label class="form-label text-muted small mb-1">RUT</label>
+            <input type="text" class="form-control bg-light border-0" value="{{ caso.rut }}" readonly>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label text-muted small mb-1">Nombre Completo</label>
+            <input type="text" class="form-control bg-light border-0" value="{{ caso.usuario_nombre }}" readonly>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label text-muted small mb-1">Teléfono</label>
+            <input type="text" class="form-control bg-light border-0" value="{{ caso.telefono }}" readonly>
+          </div>
+        </div>
+        {% endif %}
 
         <div class="d-flex justify-content-between align-items-end border-bottom pb-2 mb-3">
           <h6 class="fw-bold text-secondary mb-0">Historial de Gestiones Realizadas</h6>
@@ -166,11 +222,15 @@
                 </div>
                 {% endif %}
 
+                {% if g.puede_editar %}
                 <form method="post" action="{% url 'principal:editar_caso_social' %}" enctype="multipart/form-data">
                   {% csrf_token %}
                   <input type="hidden" name="caso_id" value="{{ caso.id }}">
                   <input type="hidden" name="gestion_id" value="{{ g.id }}">
                   <input type="hidden" name="modo" value="actualizar_gestion">
+                {% else %}
+                <div>
+                {% endif %}
 
                   <div class="row g-3">
                     <div class="col-md-4">
@@ -208,28 +268,21 @@
                     </div>
                     <div class="col-md-4">
                       <label class="form-label fw-bold small mb-1">Validación</label>
-                      {% if es_delegado and g.puede_editar %}
-                      <select name="validacion" class="form-select form-select-sm fw-bold">
-                        <option value="Pendiente" {% if g.validacion == 'Pendiente' %}selected{% endif %}>Pendiente</option>
-                        <option value="Aprobada" {% if g.esta_aprobada %}selected{% endif %}>Aprobada</option>
-                        <option value="Rechazada" {% if g.validacion == 'Rechazado' or g.validacion == 'Rechazada' %}selected{% endif %}>Rechazada</option>
-                        <option value="Solicitud de más antecedentes" {% if g.validacion == 'Solicitud de más antecedentes' %}selected{% endif %}>Solicitud de más antecedentes</option>
-                      </select>
-                      {% else %}
                       <input type="text" class="form-control form-control-sm bg-light fw-bold" value="{{ g.validacion }}" readonly>
-                      {% endif %}
                     </div>
                     <div class="col-12">
                       <label class="form-label fw-bold small mb-1">Detalle de la acción</label>
                       <textarea name="detalle_accion" class="form-control form-control-sm" rows="2" {% if not g.puede_editar %}disabled{% endif %}>{{ g.detalle_accion }}</textarea>
                     </div>
+                    {% if g.puede_editar %}
                     <div class="col-md-8">
                       <label class="form-label fw-bold small mb-1">Respaldo fotográfico o PDF (máx. 5 MB)</label>
-                      <input type="file" name="imagen_verificacion" class="form-control form-control-sm" accept=".jpg,.jpeg,.png,.pdf" {% if not g.puede_editar %}disabled{% endif %}>
+                      <input type="file" name="imagen_verificacion" class="form-control form-control-sm" accept=".jpg,.jpeg,.png,.pdf">
                     </div>
-                    <div class="col-md-4 d-flex align-items-end">
+                    {% endif %}
+                    <div class="{% if g.puede_editar %}col-md-4{% else %}col-12{% endif %} d-flex align-items-end">
                       {% if g.tiene_archivo %}
-                      <a href="{% url 'principal:descargar_evidencia_social' g.id %}" target="_blank" class="btn btn-sm btn-outline-secondary w-100">Ver respaldo adjunto</a>
+                      <a href="{% url 'principal:descargar_evidencia_social' g.id %}" target="_blank" class="btn btn-sm btn-outline-secondary {% if g.puede_editar %}w-100{% endif %}">Ver respaldo adjunto</a>
                       {% else %}
                       <span class="text-muted small">Sin archivo adjunto</span>
                       {% endif %}
@@ -250,8 +303,10 @@
                   <div class="text-end mt-3">
                     <button type="submit" class="btn btn-sm btn-outline-primary fw-bold">Guardar cambios en Gestión {{ g.numero }}</button>
                   </div>
-                  {% endif %}
                 </form>
+                  {% else %}
+                </div>
+                  {% endif %}
               </div>
             </div>
           </div>
@@ -345,7 +400,7 @@
         {% endif %}
       </div>
 
-      <div class="modal-footer border-top-0 pt-0">
+      <div class="modal-footer border-top pt-3">
         <button type="button" class="btn btn-light border text-secondary fw-bold" data-bs-dismiss="modal">Cerrar</button>
       </div>
     </div>
@@ -354,17 +409,17 @@
 {% endfor %}
 
 
-<div class="modal fade" id="modalNuevoExpediente" tabindex="-1" aria-hidden="true">
+{% if puede_gestionar_social %}
+<div class="modal fade modal-area-social" id="modalNuevoExpediente" tabindex="-1" aria-hidden="true">
   <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
-    <div class="modal-content border-0 shadow rounded-4">
-      <div class="modal-header border-bottom-0 pb-0">
+    <form method="post" action="{% url 'principal:crear_caso_social' %}" enctype="multipart/form-data" class="modal-content border-0 shadow rounded-4">
+      {% csrf_token %}
+      <div class="modal-header border-bottom pb-3">
         <h5 class="modal-title fw-bold text-dark">Nuevo Expediente Social</h5>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
 
-      <form method="post" action="{% url 'principal:crear_caso_social' %}" enctype="multipart/form-data">
-        {% csrf_token %}
-        <div class="modal-body pt-3">
+      <div class="modal-body pt-3">
           <fieldset {% if trimestre_cerrado %}disabled{% endif %}>
           <h6 class="fw-bold text-secondary mb-3 pb-2 border-bottom">Datos del ciudadano</h6>
           <div class="row g-3 mb-4">
@@ -398,7 +453,8 @@
                   <option value="{{ st.id }}">{{ st }}</option>
                 {% endfor %}
               </select>
-              <div class="col-12">
+            </div>
+            <div class="col-12">
               <label class="form-label text-muted small mb-1">Organización / Junta de Vecinos</label>
               <select id="social-junta" name="junta_vecinos_id" class="form-select">
                 <option value="">No pertenece a ninguna organización</option>
@@ -406,7 +462,6 @@
                   <option value="{{ org.id }}">{{ org.nombre }} ({{ org.etiqueta_territorio }})</option>
                 {% endfor %}
               </select>
-            </div>
             </div>
           </div>
           
@@ -445,16 +500,7 @@
               </div>
               <div class="col-md-6">
                 <label class="form-label fw-bold small mb-1">Validación</label>
-                {% if es_delegado %}
-                <select name="validacion" class="form-select fw-bold">
-                  <option value="Pendiente" selected>Pendiente</option>
-                  <option value="Aprobada">Aprobada</option>
-                  <option value="Rechazada">Rechazada</option>
-                  <option value="Solicitud de más antecedentes">Solicitud de más antecedentes</option>
-                </select>
-                {% else %}
                 <input type="text" class="form-control bg-light text-warning fw-bold" value="Pendiente" readonly>
-                {% endif %}
               </div>
             </div>
           </div>
@@ -471,12 +517,11 @@
           </fieldset>
         </div>
 
-        <div class="modal-footer border-top-0 pt-0">
+        <div class="modal-footer border-top pt-3">
           <button type="button" class="btn btn-light border text-secondary fw-bold" data-bs-dismiss="modal">Cancelar</button>
           <button type="submit" class="btn btn-danger fw-bold" style="background-color: #ad0007; border-color: #ad0007;" {% if trimestre_cerrado %}disabled{% endif %}>Guardar Nuevo Caso</button>
         </div>
-      </form>
-    </div>
+    </form>
   </div>
 </div>
 
@@ -511,4 +556,5 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 });
 </script>
+{% endif %}
 {% endblock %}

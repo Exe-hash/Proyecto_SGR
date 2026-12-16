@@ -22,8 +22,13 @@ from principal.models import (
     Vecino,
 )
 from principal.reglas import (
+    AREA_TAREA_AUTOGESTIONADA,
+    es_registro_aprobado,
+    es_tarea_autogestionada,
+    meta_compatible_con_funcionario,
     motivos_sin_puntaje_evidencia,
     obtener_o_actualizar_vecino,
+    obtener_trimestre_activo,
     obtener_trimestre_para_fecha,
     validar_limite_diario,
     validar_semana_abierta,
@@ -413,6 +418,42 @@ class TerritorioOpcionSerializer(serializers.ModelSerializer):
         ]
 
 
+class CompromisoOpcionSerializer(serializers.ModelSerializer):
+    es_autogestionada = serializers.SerializerMethodField()
+    delegacion_id = serializers.IntegerField(source="territorio_id", read_only=True)
+    delegacion_nombre = serializers.SerializerMethodField()
+    sector_id = serializers.IntegerField(read_only=True)
+    sector_nombre = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Compromiso
+        fields = [
+            "id",
+            "codigo",
+            "titulo",
+            "estado",
+            "prioridad",
+            "area",
+            "fecha",
+            "fecha_limite",
+            "en_tubo",
+            "es_autogestionada",
+            "delegacion_id",
+            "delegacion_nombre",
+            "sector_id",
+            "sector_nombre",
+        ]
+
+    def get_es_autogestionada(self, obj: Compromiso) -> bool:
+        return bool(es_tarea_autogestionada(obj))
+
+    def get_delegacion_nombre(self, obj: Compromiso) -> Optional[str]:
+        return obj.territorio.nombre if obj.territorio else None
+
+    def get_sector_nombre(self, obj: Compromiso) -> Optional[str]:
+        return obj.sector.nombre if obj.sector else None
+
+
 class MisOpcionesResponseSerializer(serializers.Serializer):
     funcionario = FuncionarioResumenSerializer()
     trimestre_actual = TrimestreOpcionSerializer(allow_null=True)
@@ -426,6 +467,7 @@ class MisOpcionesResponseSerializer(serializers.Serializer):
     hitos = HitoOpcionSerializer(many=True)
     organizaciones = OrganizacionOpcionSerializer(many=True)
     territorios = TerritorioOpcionSerializer(many=True)
+    compromisos_abiertos = CompromisoOpcionSerializer(many=True)
 
 
 class EvidenciaMovilSerializer(serializers.ModelSerializer):
@@ -435,6 +477,7 @@ class EvidenciaMovilSerializer(serializers.ModelSerializer):
     revisor_nombre = serializers.SerializerMethodField()
     puntaje_valido = serializers.IntegerField(read_only=True)
     motivos_sin_puntaje = serializers.SerializerMethodField()
+    es_autogestionada = serializers.SerializerMethodField()
     subtipo_atencion_nombre = serializers.SerializerMethodField()
     asignacion_meta_nombre = serializers.SerializerMethodField()
     hito_nombre = serializers.SerializerMethodField()
@@ -457,6 +500,7 @@ class EvidenciaMovilSerializer(serializers.ModelSerializer):
             "fecha_revision",
             "puntaje_valido",
             "motivos_sin_puntaje",
+            "es_autogestionada",
             "es_usuario_delegado",
             "contacto_nombre",
             "contacto_telefono",
@@ -485,6 +529,9 @@ class EvidenciaMovilSerializer(serializers.ModelSerializer):
 
     def get_motivos_sin_puntaje(self, obj: Evidencia) -> list[str]:
         return motivos_sin_puntaje_evidencia(obj)
+
+    def get_es_autogestionada(self, obj: Evidencia) -> bool:
+        return bool(es_tarea_autogestionada(obj.compromiso_vinculado))
 
     def get_subtipo_atencion_nombre(self, obj: Evidencia) -> Optional[str]:
         return str(obj.subtipo_atencion) if obj.subtipo_atencion else None
@@ -550,7 +597,9 @@ class EvidenciaMovilCreateSerializer(serializers.Serializer):
         max_length=50,
     )
     asignacion_meta = serializers.PrimaryKeyRelatedField(
-        queryset=AsignacionMeta.objects.select_related("catalogo_meta", "trimestre"),
+        queryset=AsignacionMeta.objects.select_related(
+            "catalogo_meta", "catalogo_meta__cargo_sugerido", "trimestre"
+        ),
         required=False,
         allow_null=True,
     )
@@ -574,10 +623,15 @@ class EvidenciaMovilCreateSerializer(serializers.Serializer):
         required=False,
         allow_null=True,
     )
-    es_usuario_delegado = serializers.BooleanField(
+    compromiso_vinculado = serializers.PrimaryKeyRelatedField(
+        queryset=Compromiso.objects.all(),
         required=False,
-        default=False,
-        help_text="Marcar true si el solicitante es el propio Delegado (0 puntos).",
+        allow_null=True,
+        help_text=(
+            "ID de un compromiso abierto asignado al funcionario. "
+            "Si es una tarea autoasignada, se registra como respaldo sin sumar puntaje; "
+            "si fue asignada por un Delegado, contabiliza puntaje al ser aprobada."
+        ),
     )
     crear_compromiso = serializers.BooleanField(
         required=False,
@@ -615,6 +669,7 @@ class EvidenciaMovilCreateSerializer(serializers.Serializer):
                 "hito",
                 "sector",
                 "junta_vecinos",
+                "compromiso_vinculado",
                 "delegacion_compromiso",
             }
             datos_limpios = {}
@@ -681,8 +736,41 @@ class EvidenciaMovilCreateSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     {"asignacion_meta": f"El trimestre '{asignacion_meta.trimestre.codigo}' asociado a esta meta está cerrado."}
                 )
+            if not asignacion_meta.catalogo_meta.activa:
+                raise serializers.ValidationError(
+                    {"asignacion_meta": "La meta seleccionada no se encuentra activa en el catálogo."}
+                )
+            trimestre_esperado = obtener_trimestre_para_fecha(fecha_reg) or obtener_trimestre_activo(hoy=hoy)
+            if trimestre_esperado is not None and asignacion_meta.trimestre_id != trimestre_esperado.id:
+                raise serializers.ValidationError(
+                    {"asignacion_meta": f"La asignación de meta debe corresponder al trimestre activo ({trimestre_esperado.codigo})."}
+                )
+            if not meta_compatible_con_funcionario(asignacion_meta.catalogo_meta, usuario):
+                raise serializers.ValidationError(
+                    {"asignacion_meta": "La meta seleccionada no corresponde al área de tu cargo."}
+                )
 
-        if attrs.get("crear_compromiso"):
+        compromiso_vinculado = attrs.get("compromiso_vinculado")
+        if compromiso_vinculado is not None:
+            if compromiso_vinculado.responsable_id != usuario.id:
+                raise serializers.ValidationError(
+                    {"compromiso_vinculado": "El compromiso seleccionado no pertenece al funcionario autenticado."}
+                )
+            if compromiso_vinculado.estado in ("Completado", "Rechazado"):
+                raise serializers.ValidationError(
+                    {"compromiso_vinculado": "El compromiso seleccionado ya se encuentra cerrado."}
+                )
+            ev_previa = Evidencia.objects.filter(compromiso_vinculado=compromiso_vinculado).first()
+            if ev_previa is not None and es_registro_aprobado(ev_previa.estado):
+                raise serializers.ValidationError(
+                    {"compromiso_vinculado": "El compromiso seleccionado ya cuenta con una evidencia aprobada."}
+                )
+            if ev_previa is not None and ev_previa.estado != "Rechazada":
+                raise serializers.ValidationError(
+                    {"compromiso_vinculado": "Este compromiso ya tiene una evidencia pendiente en verificación."}
+                )
+
+        if attrs.get("crear_compromiso") and compromiso_vinculado is None:
             fecha_lim = attrs.get("fecha_limite_compromiso") or fecha_reg
             if fecha_lim < fecha_reg:
                 raise serializers.ValidationError(
@@ -726,7 +814,7 @@ class EvidenciaMovilCreateSerializer(serializers.Serializer):
         hito = validated_data.get("hito")
         sector = validated_data.get("sector")
         junta_vecinos = validated_data.get("junta_vecinos")
-        es_usuario_delegado = validated_data.get("es_usuario_delegado", False)
+        compromiso_vinculado = validated_data.get("compromiso_vinculado")
 
         trimestre_obj = obtener_trimestre_para_fecha(fecha_reg)
 
@@ -764,15 +852,23 @@ class EvidenciaMovilCreateSerializer(serializers.Serializer):
             subtipo_atencion=subtipo_atencion,
             hito=hito,
             trimestre=trimestre_obj,
-            es_usuario_delegado=es_usuario_delegado,
+            es_usuario_delegado=False,
             fotografia=fotografia,
             asignacion_meta=asignacion_meta,
         )
 
-        if validated_data.get("crear_compromiso"):
+        if compromiso_vinculado is not None:
+            ev_previa = Evidencia.objects.filter(compromiso_vinculado=compromiso_vinculado).first()
+            if ev_previa is not None and ev_previa.estado == "Rechazada":
+                ev_previa.compromiso_vinculado = None
+                ev_previa.save(update_fields=["compromiso_vinculado"])
+            nueva_evidencia.compromiso_vinculado = compromiso_vinculado
+        elif validated_data.get("crear_compromiso"):
             delegacion = validated_data["_delegacion_resuelta"]
             fecha_lim = validated_data["fecha_limite_compromiso"]
             area_comp = (validated_data.get("area_compromiso") or "Gestión territorial").strip() or "Gestión territorial"
+            if area_comp == AREA_TAREA_AUTOGESTIONADA:
+                area_comp = "Gestión territorial"
             prioridad_comp = validated_data.get("prioridad_compromiso") or "Media"
             codigo_com = _generar_codigo_unico(Compromiso, "COM")
 
@@ -787,6 +883,7 @@ class EvidenciaMovilCreateSerializer(serializers.Serializer):
                 creado_por=usuario,
                 trimestre=trimestre_obj,
                 prioridad=prioridad_comp,
+                en_tubo=True,
                 area=area_comp,
                 solicitante=contacto_nombre or "Sin especificar",
                 fecha=fecha_reg,

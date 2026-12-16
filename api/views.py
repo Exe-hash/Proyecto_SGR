@@ -33,8 +33,10 @@ from principal.models import (
 from principal.reglas import (
     LIMITE_DIARIO_ACTIVIDADES,
     contar_actividades_del_dia,
+    es_registro_aprobado,
     fecha_minima_semana_abierta,
-    obtener_trimestre_para_fecha,
+    obtener_asignaciones_meta_activas,
+    obtener_trimestre_activo,
 )
 
 from .permissions import (
@@ -401,7 +403,9 @@ class MisOpcionesAPIView(APIView):
             "Endpoint exclusivo para el rol **Funcionario**. Devuelve los datos del usuario "
             "autenticado, trimestre abierto actual, contador diario (`actividades_hoy` / "
             "`limite_diario`), asignaciones de metas vigentes del funcionario, subtipos de "
-            "atención activos, hitos activos, organizaciones activas y territorios activos."
+            "atención activos, hitos activos, organizaciones activas, territorios activos y "
+            "todos sus compromisos/tareas pendientes (`compromisos_abiertos`, tanto `en_tubo=True` "
+            "como `en_tubo=False`, con bandera `es_autogestionada`)."
         ),
         responses={
             200: MisOpcionesResponseSerializer,
@@ -414,30 +418,16 @@ class MisOpcionesAPIView(APIView):
         hoy = timezone.localdate()
         perfil = getattr(usuario, "perfil", None)
 
-        trimestre_fecha = obtener_trimestre_para_fecha(hoy)
-        if trimestre_fecha and not trimestre_fecha.cerrado:
-            trimestre_actual = trimestre_fecha
-        elif trimestre_fecha is None:
-            trimestre_actual = Trimestre.objects.filter(cerrado=False).order_by("-fecha_inicio").first()
-        else:
-            trimestre_actual = None
+        trimestre_actual = obtener_trimestre_activo(hoy=hoy)
 
         actividades_hoy = contar_actividades_del_dia(usuario, hoy)
         disponibles_hoy = max(0, LIMITE_DIARIO_ACTIVIDADES - actividades_hoy)
 
-        asignaciones_qs = (
-            AsignacionMeta.objects.filter(
-                funcionario=usuario,
-                trimestre__cerrado=False,
-                catalogo_meta__activa=True,
-            )
-            .select_related("catalogo_meta", "trimestre")
-            .order_by("catalogo_meta__codigo")
+        asignaciones_qs = obtener_asignaciones_meta_activas(
+            usuario,
+            trimestre=trimestre_actual,
+            hoy=hoy,
         )
-        if trimestre_actual is not None:
-            asignaciones_trim = asignaciones_qs.filter(trimestre=trimestre_actual)
-            if asignaciones_trim.exists():
-                asignaciones_qs = asignaciones_trim
 
         subtipos_qs = (
             SubtipoAtencion.objects.filter(activo=True, tipo_atencion__activo=True)
@@ -459,6 +449,24 @@ class MisOpcionesAPIView(APIView):
             .select_related("delegacion")
             .order_by("delegacion__nombre", "nombre")
         )
+        compromisos_qs = (
+            Compromiso.objects.filter(responsable=usuario)
+            .exclude(estado__in=["Completado", "Rechazado"])
+            .select_related("territorio", "sector", "creado_por", "evidencia_origen")
+            .prefetch_related("gestiones_sociales_origen")
+            .order_by("fecha_limite", "-fecha", "-id")
+        )
+        compromisos_abiertos = []
+        for comp in compromisos_qs:
+            try:
+                ev_origen = comp.evidencia_origen
+            except Evidencia.DoesNotExist:
+                ev_origen = None
+            if ev_origen is not None and es_registro_aprobado(ev_origen.estado):
+                continue
+            if any(es_registro_aprobado(g.validacion) for g in comp.gestiones_sociales_origen.all()):
+                continue
+            compromisos_abiertos.append(comp)
 
         payload = {
             "funcionario": {
@@ -484,6 +492,7 @@ class MisOpcionesAPIView(APIView):
             "hitos": hitos_qs,
             "organizaciones": organizaciones_qs,
             "territorios": territorios_qs,
+            "compromisos_abiertos": compromisos_abiertos,
         }
         serializer = MisOpcionesResponseSerializer(payload)
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -546,8 +555,8 @@ class MisOpcionesAPIView(APIView):
             "con fotografía obligatoria (JPG/PNG máx. 5 MB). Asigna `funcionario=request.user`, "
             "`estado='Pendiente'`, trimestre activo y código verificador único en servidor, "
             "ejecutando las reglas de `principal/reglas.py` (límite de 7 actividades diarias, "
-            "cierre semanal, bloqueo de trimestre cerrado, puntaje 0 por Delegado/contacto/coordinación "
-            "y derivación opcional al Tubo de Seguimiento)."
+            "cierre semanal, bloqueo de trimestre cerrado, puntaje 0 por tarea autoasignada/contacto/coordinación "
+            "y vinculación o derivación opcional al Tubo de Seguimiento)."
         ),
         request={"multipart/form-data": EvidenciaMovilCreateSerializer},
         responses={

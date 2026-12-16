@@ -32,7 +32,8 @@ Mientras el servidor EC2 opere por HTTP (`http://54.145.81.243:8000`), Android 9
 
 - **Access token:** válido por **30 minutos**.
 - **Refresh token:** válido por **24 horas** (con rotación automática).
-- En el campo `username` se acepta tanto el **correo institucional** como el nombre de usuario.
+- En el campo `username` se acepta **correo institucional**, **RUT** (con o sin puntos, ej. `12.345.678-9` o `12345678-9`) o nombre de usuario.
+- **Nota UI en Android:** el campo de login (`username`) debe aceptar **texto normal** (`android:inputType="text"` en XML o `KeyboardType.Text` en Jetpack Compose), **sin** restringirlo a formato email ni exigir `@`, para permitir el acceso indistintamente con correo institucional o RUT.
 - Los endpoints `/api/` están excluidos de redirecciones HTML por contraseña temporal.
 
 ### Obtener tokens — `POST /api/token/`
@@ -71,7 +72,7 @@ Authorization: Bearer <access_token>
 Todos los endpoints de esta sección requieren un usuario perteneciente al grupo **`Funcionario`** (cualquier otro rol recibe `403 Forbidden`).
 
 ### 3.1. Catálogos y estado diario — `GET /api/v1/mis-opciones/`
-Devuelve el perfil del funcionario, el trimestre abierto actual, el cupo diario (`7` actividades combinando evidencias y gestiones sociales), la fecha mínima permitida por cierre semanal y los catálogos activos para poblar los `Spinner` de Android.
+Devuelve el perfil del funcionario, el trimestre abierto actual, el cupo diario (`7` actividades combinando evidencias y gestiones sociales), la fecha mínima permitida por cierre semanal, los catálogos activos para poblar los `Spinner` de Android y **`compromisos_abiertos`** con **todas** las tareas/compromisos pendientes del funcionario (tanto `en_tubo: true` del Tubo de Seguimiento como `en_tubo: false` de asignación directa). Cada elemento incluye el booleano `es_autogestionada` (`true` si fue autoasignada por el propio funcionario, `false` si fue asignada por un **Delegado**) para que la app muestre el aviso de que las tareas autoasignadas no contabilizan puntaje.
 
 **Response `200 OK`:**
 ```json
@@ -151,6 +152,40 @@ Devuelve el perfil del funcionario, el trimestre abierto actual, el cupo diario 
       "delegacion_id": 1,
       "delegacion_nombre": "Delegación Antena - La Florida"
     }
+  ],
+  "compromisos_abiertos": [
+    {
+      "id": 15,
+      "codigo": "TAR-12A4B",
+      "titulo": "Catastro de luminarias sector norte",
+      "estado": "Pendiente",
+      "prioridad": "Alta",
+      "area": "Asignación directa",
+      "fecha": "2026-12-05",
+      "fecha_limite": "2026-12-12",
+      "en_tubo": false,
+      "es_autogestionada": false,
+      "delegacion_id": 1,
+      "delegacion_nombre": "Delegación Antena - La Florida",
+      "sector_id": 1,
+      "sector_nombre": "Antena"
+    },
+    {
+      "id": 16,
+      "codigo": "AUTO-9F8C1",
+      "titulo": "Seguimiento interno de contacto vecinal",
+      "estado": "Pendiente",
+      "prioridad": "Media",
+      "area": "Tarea autogestionada",
+      "fecha": "2026-12-06",
+      "fecha_limite": "2026-12-10",
+      "en_tubo": false,
+      "es_autogestionada": true,
+      "delegacion_id": 1,
+      "delegacion_nombre": "Delegación Antena - La Florida",
+      "sector_id": 1,
+      "sector_nombre": "Antena"
+    }
   ]
 }
 ```
@@ -181,7 +216,7 @@ Retorna únicamente las evidencias del usuario autenticado (ordenadas por fecha 
     "fecha_revision": null,
     "puntaje_valido": 0,
     "motivos_sin_puntaje": [],
-    "es_usuario_delegado": false,
+    "es_autogestionada": false,
     "contacto_nombre": "Rosa Morales",
     "contacto_telefono": "+56 9 8123 4567",
     "subtipo_atencion_id": 1,
@@ -222,12 +257,14 @@ El servidor asigna automáticamente `funcionario = request.user`, `estado = "Pen
 | `hito` | Int (ID) | No | ID de `hitos`. |
 | `sector` | Int (ID) | No | ID de `territorios`. |
 | `junta_vecinos` | Int (ID) | No | ID de `organizaciones` (vincula al vecino como socio vigente). |
-| `es_usuario_delegado` | Boolean (`true`/`false`) | No | Por defecto `false`. Si es `true`, otorga 0 puntos. |
-| `crear_compromiso` | Boolean (`true`/`false`) | No | Si es `true`, crea un `Compromiso` derivado en el Tubo. |
+| `compromiso_vinculado` | Int (ID) | No | ID de un ítem de `compromisos_abiertos` del funcionario (incluye tareas `en_tubo=true` y `en_tubo=false`). Si tiene `es_autogestionada=true`, otorga 0 puntos; si fue asignada por un **Delegado** (`es_autogestionada=false`), contabiliza puntaje normalmente al aprobarse. |
+| `crear_compromiso` | Boolean (`true`/`false`) | No | Si es `true`, crea un `Compromiso` derivado explícitamente en el Tubo de Seguimiento (`en_tubo=true`). |
 | `delegacion_compromiso` | Int (ID) | No | Delegación del compromiso (por defecto la del funcionario). |
 | `fecha_limite_compromiso` | String (`YYYY-MM-DD`) | No | Plazo del compromiso (`>= fecha_registro`). |
 | `area_compromiso` | String | No | Por defecto `"Gestión territorial"`. |
 | `prioridad_compromiso` | String | No | `Baja`, `Media`, `Alta` o `Urgente` (por defecto `"Media"`). |
+
+> **Regla de puntaje vigente:** Las tareas asignadas por un **Delegado** (`es_autogestionada: false`) **sí suman puntaje** al ser aprobadas (siempre que incluyan nombre y teléfono del ciudadano y no sean coordinación preparatoria). Las tareas **autoasignadas** por el propio funcionario **no suman puntaje** (0 pts), vienen marcadas con `es_autogestionada: true` (tanto en `compromisos_abiertos` de `GET /api/v1/mis-opciones/` como en la respuesta de la evidencia) e informan `"Autogestionada · Sin puntaje"` dentro de `motivos_sin_puntaje`.
 
 **Ejemplo rápido con `curl`:**
 ```bash
@@ -266,7 +303,7 @@ interface SgrApiService {
         @Part("contacto_telefono") contactoTelefono: RequestBody?,
         @Part("asignacion_meta") asignacionMeta: RequestBody?,
         @Part("subtipo_atencion") subtipoAtencion: RequestBody?,
-        @Part("es_usuario_delegado") esUsuarioDelegado: RequestBody?,
+        @Part("compromiso_vinculado") compromisoVinculado: RequestBody?,
         @Part("crear_compromiso") crearCompromiso: RequestBody?,
         @Part fotografia: MultipartBody.Part
     ): EvidenciaDto
@@ -304,5 +341,5 @@ Todos los errores (`400`, `401`, `403`, `404`, `405`, `429`) devuelven la misma 
 1. **Tope diario:** máximo **7 actividades por día** (evidencias + gestiones sociales).
 2. **Cierre semanal:** la semana anterior permanece abierta todo el lunes y se bloquea desde el martes.
 3. **Trimestre cerrado:** no se permite registrar evidencias en trimestres cerrados.
-4. **Puntaje 0:** solicitante Delegado, coordinación preparatoria o falta de nombre/teléfono del ciudadano se informan en `motivos_sin_puntaje`.
+4. **Puntaje 0:** las tareas **autoasignadas** por el propio funcionario (`es_autogestionada: true`), las coordinaciones preparatorias o la falta de nombre/teléfono del ciudadano otorgan **0 puntos** y se informan en `motivos_sin_puntaje`. Las tareas asignadas por un **Delegado** (`es_autogestionada: false`) **sí contabilizan puntaje** al ser aprobadas.
 5. **Fotografía obligatoria:** solo `.jpg`, `.jpeg` o `.png`, tamaño máximo **5 MB**.

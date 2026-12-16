@@ -29,9 +29,11 @@
         <span class="sr-only">Buscar carta</span>
         <input type="search" placeholder="Buscar código, N°, RUT o remite…" id="cartas-search" data-filtro-tabla="tabla-cartas">
       </label>
+      {% if puede_gestionar_cartas %}
       <button type="button" class="button primary" {% if not trimestre_cerrado %}data-bs-toggle="modal" data-bs-target="#modalNuevaCarta"{% else %}disabled title="Trimestre cerrado — modo solo lectura"{% endif %}>
         + Nueva Carta
       </button>
+      {% endif %}
     {% endif %}
   </div>
 </div>
@@ -398,6 +400,7 @@
 </div>
 
 
+{% if puede_gestionar_cartas %}
 <div class="modal fade" id="modalNuevaCarta" tabindex="-1" aria-hidden="true">
   <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
     <div class="modal-content border-0 shadow rounded-4">
@@ -523,6 +526,7 @@
     </div>
   </div>
 </div>
+{% endif %}
 
 
 {% for carta in cartas_reales %}
@@ -533,12 +537,16 @@
         <h5 class="modal-title fw-bold">Carta {{ carta.codigo }} {% if carta.numero_carta %}(N° {{ carta.numero_carta }}){% endif %}</h5>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
+      {% if carta.puede_editar_ui %}
       <form method="post" action="{% url 'principal:editar_carta' %}">
         {% csrf_token %}
         <input type="hidden" name="carta_id" value="{{ carta.id }}">
+      {% endif %}
         <div class="modal-body">
           {% if carta.esta_bloqueada %}
             <div class="alert alert-success py-2 small">Esta carta está en estado <strong>{{ carta.estado }}</strong> y no permite modificaciones.</div>
+          {% elif not puede_gestionar_cartas %}
+            <div class="alert alert-secondary py-2 small">Modo solo lectura: solo Delegados y Funcionarios pueden crear o modificar cartas.</div>
           {% elif not carta.puede_editar_ui %}
             <div class="alert alert-secondary py-2 small">Solo el funcionario responsable o un Delegado puede modificar esta carta.</div>
           {% endif %}
@@ -609,7 +617,9 @@
             <button type="submit" class="btn btn-danger fw-bold" style="background-color: #ad0007;">Guardar Cambios</button>
           {% endif %}
         </div>
+      {% if carta.puede_editar_ui %}
       </form>
+      {% endif %}
     </div>
   </div>
 </div>

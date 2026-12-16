@@ -77,6 +77,14 @@ class PerfilUsuario(models.Model):
         Delegacion,
         on_delete=models.PROTECT,
     )
+    territorio = models.ForeignKey(
+        Territorio,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="perfiles",
+        verbose_name="Territorio asignado",
+    )
     cargo = models.ForeignKey(
         Cargo,
         on_delete=models.PROTECT,
@@ -594,6 +602,11 @@ class Compromiso(models.Model):
     )
     estado = models.CharField(max_length=20, choices=ESTADOS_CHOICES, default="Pendiente", db_index=True, verbose_name="Estado")
     prioridad = models.CharField(max_length=15, choices=PRIORIDAD_CHOICES, default="Media")
+    en_tubo = models.BooleanField(
+        default=True,
+        db_index=True,
+        verbose_name="Mostrar en el Tubo de Seguimiento",
+    )
     area = models.CharField(max_length=100, verbose_name="Área")
     solicitante = models.CharField(max_length=150, db_index=True, verbose_name="Solicitante")
     fecha = models.DateField(db_index=True, verbose_name="Fecha de solicitud")
@@ -615,10 +628,21 @@ class Compromiso(models.Model):
 
     @property
     def es_autogestionada(self):
-        return (
-            (self.area or "").strip() == "Tarea autogestionada"
-            or (self.codigo or "").strip().upper().startswith("AUTO-")
-        )
+        area_limpia = (self.area or "").strip()
+        codigo_limpio = (self.codigo or "").strip().upper()
+        if area_limpia == "Tarea autogestionada" or codigo_limpio.startswith("AUTO-"):
+            return True
+        if (
+            self.creado_por_id
+            and self.responsable_id
+            and self.creado_por_id == self.responsable_id
+            and (
+                codigo_limpio.startswith("TAR-")
+                or area_limpia in ("Asignación directa", "Tubo de trabajo")
+            )
+        ):
+            return True
+        return False
 
 
 class Meta(models.Model):
@@ -744,13 +768,12 @@ class Evidencia(models.Model):
         """
         Reglas de negocio:
         - Solo cuenta si está Aprobada.
-        - Si el solicitante es el delegado -> 0 puntos.
+        - Si está vinculada a una tarea autogestionada/autoasignada por el propio funcionario -> 0 puntos.
+        - Las tareas asignadas por un Delegado SÍ contabilizan puntaje al ser aprobadas.
         - Si es coordinación preparatoria -> 0 puntos.
         - Sin nombre y teléfono del vecino -> 0 puntos.
         """
         if self.estado != "Aprobada":
-            return 0
-        if self.es_usuario_delegado:
             return 0
         if self.compromiso_vinculado and self.compromiso_vinculado.es_autogestionada:
             return 0

@@ -4,6 +4,7 @@ from django.contrib.auth.models import Group, User
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
+from principal.delegaciones_canonicas import DELEGACIONES_OFICIALES
 from principal.models import (
     AsignacionMeta,
     Cargo,
@@ -57,14 +58,28 @@ class Command(BaseCommand):
         g_coord, _ = Group.objects.get_or_create(name="Coordinador")
         g_admin, _ = Group.objects.get_or_create(name="Administrador")
 
-        # 2. Delegaciones y territorios
-        del_antena, _ = Delegacion.objects.get_or_create(nombre="Delegación Antena - La Florida", defaults={"activa": True})
-        del_comp, _ = Delegacion.objects.get_or_create(nombre="Delegación Las Compañías", defaults={"activa": True})
+        # 2. Delegaciones y territorios (catálogo canónico oficial sin duplicados)
+        delegaciones = {}
+        for nombre_deleg, territorios_base in DELEGACIONES_OFICIALES.items():
+            deleg_obj, _ = Delegacion.objects.get_or_create(
+                nombre=nombre_deleg,
+                defaults={"activa": True},
+            )
+            delegaciones[nombre_deleg] = deleg_obj
+            for nombre_terr in territorios_base:
+                Territorio.objects.get_or_create(
+                    delegacion=deleg_obj,
+                    nombre=nombre_terr,
+                    defaults={"activo": True},
+                )
 
-        t_antena, _ = Territorio.objects.get_or_create(delegacion=del_antena, nombre="Antena", defaults={"activo": True})
+        del_antena = delegaciones["La Antena"]
+        del_comp = delegaciones["Las Compañías"]
+
+        t_antena, _ = Territorio.objects.get_or_create(delegacion=del_antena, nombre="La Antena", defaults={"activo": True})
         t_alfalfares, _ = Territorio.objects.get_or_create(delegacion=del_antena, nombre="Alfalfares", defaults={"activo": True})
         t_florida, _ = Territorio.objects.get_or_create(delegacion=del_antena, nombre="La Florida", defaults={"activo": True})
-        t_comp, _ = Territorio.objects.get_or_create(delegacion=del_comp, nombre="Las Compañías", defaults={"activo": True})
+        t_comp, _ = Territorio.objects.get_or_create(delegacion=del_comp, nombre="Las Compañías Alta", defaults={"activo": True})
 
         # 3. Cargos
         c_gestor, _ = Cargo.objects.get_or_create(
@@ -91,6 +106,10 @@ class Command(BaseCommand):
             nombre="Coordinador Comunal",
             defaults={"es_area_social": False, "meta_minima_porcentaje": 80, "activo": True},
         )
+        c_admin, _ = Cargo.objects.get_or_create(
+            nombre="Administrador TI",
+            defaults={"es_area_social": False, "meta_minima_porcentaje": 80, "activo": True},
+        )
 
         # 4. Usuarios demo (clave de prueba local)
         def crear_usr(username, first, last, email, grupo, deleg, cargo, clave_temp=False):
@@ -104,11 +123,16 @@ class Command(BaseCommand):
             u.groups.set([grupo])
             PerfilUsuario.objects.update_or_create(
                 usuario=u,
-                defaults={"delegacion": deleg, "cargo": cargo, "debe_cambiar_clave": clave_temp},
+                defaults={
+                    "delegacion": deleg,
+                    "cargo": cargo,
+                    "es_delegado": grupo.name == "Delegado",
+                    "debe_cambiar_clave": clave_temp,
+                },
             )
             return u
 
-        crear_usr("admin_demo", "Administrador", "SGR", "admin.demo@laserena.cl", g_admin, del_antena, c_del)
+        crear_usr("admin_demo", "Administrador", "SGR", "admin.demo@laserena.cl", g_admin, del_antena, c_admin)
         crear_usr("coord_demo", "Sofía", "Méndez", "coord.demo@laserena.cl", g_coord, del_antena, c_coord)
         sup_antena = crear_usr("sup_antena", "Camila", "Contreras", "sup.antena@laserena.cl", g_deleg, del_antena, c_del)
         gestor = crear_usr("gestor_demo", "Matías", "Rojas", "gestor.demo@laserena.cl", g_func, del_antena, c_gestor)

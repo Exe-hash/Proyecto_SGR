@@ -449,6 +449,107 @@ class ApiMovilAndroidTests(APITestCase):
         self.assertIn(self.organizacion_activa.id, org_ids)
         self.assertNotIn(self.organizacion_inactiva.id, org_ids)
 
+        self.assertIn("compromisos_abiertos", data)
+
+    def test_mis_opciones_incluye_todas_las_tareas_pendientes_con_es_autogestionada(self):
+        # Tarea asignada por Delegado en el Tubo (en_tubo=True, es_autogestionada=False)
+        comp_tubo_delegado = Compromiso.objects.create(
+            codigo="TAR-TUBO-01",
+            titulo="Tarea Delegado en Tubo",
+            territorio=self.delegacion,
+            sector=self.territorio,
+            responsable=self.func_a,
+            creado_por=self.delegado,
+            estado="Pendiente",
+            en_tubo=True,
+            area="Tubo de trabajo",
+            solicitante="Delegado",
+            fecha=self.hoy,
+            plazo="5 días",
+            fecha_limite=self.hoy + timedelta(days=5),
+        )
+        # Tarea asignada por Delegado fuera del Tubo (en_tubo=False, es_autogestionada=False)
+        comp_directa_delegado = Compromiso.objects.create(
+            codigo="TAR-DIR-02",
+            titulo="Asignación directa Delegado",
+            territorio=self.delegacion,
+            sector=self.territorio,
+            responsable=self.func_a,
+            creado_por=self.delegado,
+            estado="En proceso",
+            en_tubo=False,
+            area="Asignación directa",
+            solicitante="Delegado",
+            fecha=self.hoy,
+            plazo="5 días",
+            fecha_limite=self.hoy + timedelta(days=3),
+        )
+        # Tarea autoasignada por el propio funcionario (en_tubo=False, es_autogestionada=True)
+        comp_autogestionada = Compromiso.objects.create(
+            codigo="AUTO-DIR-03",
+            titulo="Tarea autoasignada propia",
+            territorio=self.delegacion,
+            sector=self.territorio,
+            responsable=self.func_a,
+            creado_por=self.func_a,
+            estado="Pendiente",
+            en_tubo=False,
+            area="Tarea autogestionada",
+            solicitante="Matías Rojas",
+            fecha=self.hoy,
+            plazo="3 días",
+            fecha_limite=self.hoy + timedelta(days=2),
+        )
+        # Compromiso cerrado y compromiso de otro funcionario NO deben aparecer
+        comp_cerrado = Compromiso.objects.create(
+            codigo="TAR-CERR-04",
+            titulo="Tarea completada",
+            territorio=self.delegacion,
+            responsable=self.func_a,
+            creado_por=self.delegado,
+            estado="Completado",
+            en_tubo=True,
+            area="Tubo de trabajo",
+            solicitante="Delegado",
+            fecha=self.hoy,
+            plazo="5 días",
+            fecha_limite=self.hoy + timedelta(days=5),
+        )
+        comp_otro = Compromiso.objects.create(
+            codigo="TAR-OTRO-05",
+            titulo="Tarea de Funcionario B",
+            territorio=self.delegacion,
+            responsable=self.func_b,
+            creado_por=self.delegado,
+            estado="Pendiente",
+            en_tubo=False,
+            area="Asignación directa",
+            solicitante="Delegado",
+            fecha=self.hoy,
+            plazo="5 días",
+            fecha_limite=self.hoy + timedelta(days=5),
+        )
+
+        self._autenticar("func.a@laserena.cl")
+        resp = self.client.get("/api/v1/mis-opciones/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+
+        por_id = {item["id"]: item for item in resp.data["compromisos_abiertos"]}
+        self.assertIn(comp_tubo_delegado.id, por_id)
+        self.assertIn(comp_directa_delegado.id, por_id)
+        self.assertIn(comp_autogestionada.id, por_id)
+        self.assertNotIn(comp_cerrado.id, por_id)
+        self.assertNotIn(comp_otro.id, por_id)
+
+        self.assertTrue(por_id[comp_tubo_delegado.id]["en_tubo"])
+        self.assertFalse(por_id[comp_tubo_delegado.id]["es_autogestionada"])
+
+        self.assertFalse(por_id[comp_directa_delegado.id]["en_tubo"])
+        self.assertFalse(por_id[comp_directa_delegado.id]["es_autogestionada"])
+
+        self.assertFalse(por_id[comp_autogestionada.id]["en_tubo"])
+        self.assertTrue(por_id[comp_autogestionada.id]["es_autogestionada"])
+
     def test_endpoints_moviles_exclusivos_para_rol_funcionario(self):
         # Sin token -> 401
         self.client.credentials()
@@ -681,13 +782,27 @@ class ApiMovilAndroidTests(APITestCase):
     def test_reglas_puntaje_cero_y_derivacion_al_tubo(self):
         self._autenticar("func.a@laserena.cl")
 
-        # Solicitante Delegado + coordinación preparatoria + sin contacto -> 0 puntos y 3 motivos
+        # Tarea autoasignada + coordinación preparatoria + sin contacto -> 0 puntos y 3 motivos
+        tarea_auto = Compromiso.objects.create(
+            codigo="AUTO-API-001",
+            titulo="Tarea autoasignada desde app",
+            territorio=self.delegacion,
+            sector=self.territorio,
+            responsable=self.func_a,
+            creado_por=self.func_a,
+            estado="Pendiente",
+            area="Tarea autogestionada",
+            solicitante=self.func_a.get_full_name() or self.func_a.username,
+            fecha=self.hoy,
+            plazo="5 días",
+            fecha_limite=self.hoy + timedelta(days=5),
+        )
         resp_cero = self.client.post(
             "/api/v1/evidencias/",
             {
-                "solicitud": "Coordinación con Delegado",
+                "solicitud": "Respaldo de tarea autoasignada",
                 "accion": "Llamado preparatorio",
-                "es_usuario_delegado": "true",
+                "compromiso_vinculado": tarea_auto.id,
                 "subtipo_atencion": self.subtipo_coord.id,
                 "fotografia": self._crear_imagen(),
             },
@@ -695,12 +810,49 @@ class ApiMovilAndroidTests(APITestCase):
         )
         self.assertEqual(resp_cero.status_code, status.HTTP_201_CREATED)
         self.assertEqual(resp_cero.data["puntaje_valido"], 0)
+        self.assertTrue(resp_cero.data["es_autogestionada"])
         self.assertEqual(len(resp_cero.data["motivos_sin_puntaje"]), 3)
+        self.assertIn("Autogestionada · Sin puntaje", resp_cero.data["motivos_sin_puntaje"])
 
         ev_cero = Evidencia.objects.get(pk=resp_cero.data["id"])
         ev_cero.estado = "Aprobada"
         ev_cero.save(update_fields=["estado"])
         self.assertEqual(ev_cero.puntaje_valido, 0)
+
+        # Tarea asignada por Delegado SÍ suma puntaje al aprobarse (con datos de contacto válidos)
+        tarea_delegado = Compromiso.objects.create(
+            codigo="TAR-API-001",
+            titulo="Tarea asignada por Delegado",
+            territorio=self.delegacion,
+            sector=self.territorio,
+            responsable=self.func_a,
+            creado_por=self.delegado,
+            estado="Pendiente",
+            area="Asignación directa",
+            solicitante="Delegado",
+            fecha=self.hoy,
+            plazo="5 días",
+            fecha_limite=self.hoy + timedelta(days=5),
+        )
+        resp_delegado = self.client.post(
+            "/api/v1/evidencias/",
+            {
+                "solicitud": "Resolución tarea de Delegado",
+                "accion": "Atención ejecutada en terreno",
+                "contacto_nombre": "María Lagos",
+                "contacto_telefono": "+56 9 7777 8888",
+                "compromiso_vinculado": tarea_delegado.id,
+                "fotografia": self._crear_imagen("delegado.png"),
+            },
+            format="multipart",
+        )
+        self.assertEqual(resp_delegado.status_code, status.HTTP_201_CREATED)
+        self.assertFalse(resp_delegado.data["es_autogestionada"])
+        self.assertEqual(resp_delegado.data["motivos_sin_puntaje"], [])
+        ev_del = Evidencia.objects.get(pk=resp_delegado.data["id"])
+        ev_del.estado = "Aprobada"
+        ev_del.save(update_fields=["estado"])
+        self.assertEqual(ev_del.puntaje_valido, 1)
 
         # Derivación opcional al Tubo de Seguimiento
         fecha_lim = self.hoy + timedelta(days=7)
@@ -729,6 +881,7 @@ class ApiMovilAndroidTests(APITestCase):
         self.assertEqual(comp.territorio_id, self.delegacion.id)
         self.assertEqual(comp.fecha_limite, fecha_lim)
         self.assertEqual(comp.prioridad, "Alta")
+        self.assertTrue(comp.en_tubo)
 
         # Fecha límite anterior a fecha de registro -> 400
         resp_fecha_mala = self.client.post(
@@ -760,3 +913,94 @@ class ApiMovilAndroidTests(APITestCase):
             format="multipart",
         )
         self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_mis_opciones_y_evidencias_filtran_metas_por_usuario_trimestre_activo_y_area(self):
+        cargo_social = Cargo.objects.create(
+            nombre="Asistente Social API",
+            es_area_social=True,
+            meta_minima_porcentaje=80,
+            activo=True,
+        )
+        func_social = User.objects.create_user(
+            username="func_movil_social",
+            email="func.social@laserena.cl",
+            password="DemoSGR2026!",
+            first_name="Camila",
+            last_name="Araya",
+        )
+        func_social.groups.add(self.grupo_func)
+        PerfilUsuario.objects.create(
+            usuario=func_social,
+            delegacion=self.delegacion,
+            cargo=cargo_social,
+            debe_cambiar_clave=False,
+        )
+
+        trim_otro = Trimestre.objects.create(
+            codigo="2026-MOV-Q3",
+            nombre="Trimestre Q3 Abierto",
+            fecha_inicio=date(2026, 7, 1),
+            fecha_termino=date(2026, 9, 30),
+            dias_computables=60,
+            tope_maximo_porcentaje=120,
+            cerrado=False,
+        )
+        cat_social = CatalogoMeta.objects.create(
+            codigo="META-SOC-API",
+            nombre="Casos sociales atendidos",
+            cargo_sugerido=cargo_social,
+            activa=True,
+        )
+        cat_transversal = CatalogoMeta.objects.create(
+            codigo="META-TRV-API",
+            nombre="Meta transversal API",
+            cargo_sugerido=None,
+            activa=True,
+        )
+        # Asignación en otro trimestre (NO debe hacer fallback si el activo está vacío)
+        asig_otro_trim = AsignacionMeta.objects.create(
+            funcionario=func_social,
+            trimestre=trim_otro,
+            catalogo_meta=cat_social,
+            cantidad_exigida=10,
+            ponderacion=100,
+        )
+        # Asignación inconsistente de meta territorial en trimestre activo (NO debe aparecer)
+        asig_incomp = AsignacionMeta.objects.create(
+            funcionario=func_social,
+            trimestre=self.trimestre_abierto,
+            catalogo_meta=self.catalogo_meta,
+            cantidad_exigida=10,
+            ponderacion=40,
+        )
+
+        self._autenticar("func.social@laserena.cl")
+        resp_vacio = self.client.get("/api/v1/mis-opciones/")
+        self.assertEqual(resp_vacio.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp_vacio.data["asignaciones_meta"], [])
+
+        # POST con meta de otro trimestre o área incompatible -> 400
+        for asig_invalida in (asig_otro_trim, asig_incomp, self.asig_a):
+            resp_err = self.client.post(
+                "/api/v1/evidencias/",
+                {
+                    "fecha_registro": self.hoy.isoformat(),
+                    "solicitud": "Prueba meta inválida",
+                    "accion": "Debe fallar",
+                    "asignacion_meta": asig_invalida.id,
+                    "fotografia": self._crear_imagen(),
+                },
+                format="multipart",
+            )
+            self.assertEqual(resp_err.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Con meta transversal asignada en trimestre activo -> sí aparece y sí acepta POST
+        asig_trv = AsignacionMeta.objects.create(
+            funcionario=func_social,
+            trimestre=self.trimestre_abierto,
+            catalogo_meta=cat_transversal,
+            cantidad_exigida=5,
+            ponderacion=60,
+        )
+        resp_ok = self.client.get("/api/v1/mis-opciones/")
+        self.assertEqual([a["id"] for a in resp_ok.data["asignaciones_meta"]], [asig_trv.id])

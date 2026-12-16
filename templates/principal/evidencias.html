@@ -202,12 +202,6 @@
               <label class="form-label small">Reemplazar fotografía (opcional)</label>
               <input type="file" name="fotografia" class="form-control" accept=".jpg,.jpeg,.png,image/jpeg,image/png">
             </div>
-            <div class="col-12">
-              <div class="form-check">
-                <input class="form-check-input" type="checkbox" name="es_usuario_delegado" id="editDel{{ e.id }}" {% if e.es_usuario_delegado %}checked{% endif %}>
-                <label class="form-check-label small" for="editDel{{ e.id }}">El solicitante es el propio Delegado (no contabiliza)</label>
-              </div>
-            </div>
           </div>
         </div>
         <div class="modal-footer border-top-0">

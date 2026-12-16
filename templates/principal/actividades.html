@@ -23,18 +23,92 @@
   </div>
   {% endif %}
 
-  {% if compromiso_preseleccionado %}
-  <div class="alert alert-info border-0 rounded-4 shadow-sm mb-4">
-    <strong>Registrando evidencia para el compromiso {{ compromiso_preseleccionado.codigo }}:</strong>
-    {{ compromiso_preseleccionado.titulo }}
-    {% if compromiso_preseleccionado.fecha_limite %}
+  <!-- Tareas asignadas pendientes del funcionario -->
+  <div class="card shadow-sm border-0 rounded-4 mb-4" id="seccion-tareas-pendientes">
+    <div class="card-header bg-white py-3 border-bottom d-flex flex-wrap justify-content-between align-items-center gap-2 rounded-top-4">
+      <div>
+        <h5 class="mb-0 fw-bold">
+          Tareas asignadas pendientes
+          <span class="badge bg-danger rounded-pill ms-1" style="background-color: #ad0007 !important;">{{ compromisos_abiertos_usuario|length }}</span>
+        </h5>
+        <small class="text-muted">Incluye todas tus tareas abiertas (en el Tubo de Seguimiento y asignaciones directas). Usa el botón rápido para pre-llenar el formulario.</small>
+      </div>
+    </div>
+    <div class="card-body p-3">
+      {% if compromisos_abiertos_usuario %}
+        <div class="row g-3">
+          {% for comp in compromisos_abiertos_usuario %}
+          <div class="col-md-6 col-xl-4">
+            <div class="border rounded-3 p-3 h-100 d-flex flex-column {% if compromiso_preseleccionado and compromiso_preseleccionado.id == comp.id %}border-danger bg-danger-subtle bg-opacity-10{% else %}bg-light bg-opacity-50{% endif %}">
+              <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
+                <strong class="small text-danger">{{ comp.codigo }}</strong>
+                <span class="badge {% if comp.prioridad == 'Urgente' %}bg-danger{% elif comp.prioridad == 'Alta' %}bg-warning text-dark{% elif comp.prioridad == 'Media' %}bg-info text-dark{% else %}bg-secondary{% endif %}">
+                  {{ comp.prioridad }}
+                </span>
+              </div>
+              <div class="fw-bold mb-1">{{ comp.titulo }}</div>
+              {% if comp.descripcion %}
+                <p class="text-muted small mb-2">{{ comp.descripcion|truncatechars:100 }}</p>
+              {% endif %}
+              <div class="d-flex flex-wrap gap-1 mb-2">
+                {% if comp.en_tubo %}
+                  <span class="badge bg-primary-subtle text-primary border border-primary-subtle">En el Tubo</span>
+                {% else %}
+                  <span class="badge bg-secondary-subtle text-dark border">Asignación directa</span>
+                {% endif %}
+                <span class="badge bg-light text-dark border">{{ comp.estado }}</span>
+                {% if comp.es_autogestionada %}
+                  <span class="badge bg-light text-secondary border">Autogestionada · Sin puntaje</span>
+                {% endif %}
+              </div>
+              <div class="small text-muted mb-3">
+                <div><strong>Territorio:</strong> {{ comp.sector.nombre|default:"Sin territorio específico" }} ({{ comp.territorio.nombre }})</div>
+                {% if comp.fecha_limite %}
+                  <div><strong>Plazo:</strong> {{ comp.fecha_limite|date:"d/m/Y" }}</div>
+                {% elif comp.plazo %}
+                  <div><strong>Plazo:</strong> {{ comp.plazo }}</div>
+                {% endif %}
+              </div>
+              <div class="mt-auto">
+                <a href="{% url 'principal:actividades' %}?compromiso={{ comp.id }}#activity-form"
+                   class="btn btn-sm btn-danger w-100 fw-semibold btn-prellenar-tarea {% if trimestre_cerrado %}disabled{% endif %}"
+                   style="background-color: #ad0007;"
+                   data-compromiso-id="{{ comp.id }}"
+                   data-codigo="{{ comp.codigo }}"
+                   data-titulo="{{ comp.titulo }}"
+                   data-delegacion-id="{{ comp.territorio_id|default:'' }}"
+                   data-sector-id="{{ comp.sector_id|default:'' }}"
+                   data-sector-nombre="{{ comp.sector.nombre|default:'' }}"
+                   data-area="{{ comp.area|default:'' }}"
+                   data-rut="{{ comp.vecino.rut|default:'' }}"
+                   data-contacto="{% if comp.vecino %}{{ comp.vecino.nombre_completo }}{% else %}{{ comp.solicitante|default:'' }}{% endif %}"
+                   data-telefono="{{ comp.vecino.telefono|default:'' }}">
+                  Registrar actividad / evidencia
+                </a>
+              </div>
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="text-center text-muted py-3 small">
+          No tienes tareas asignadas pendientes por el momento.
+        </div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div id="alerta-compromiso-preseleccionado" class="alert alert-info border-0 rounded-4 shadow-sm mb-4 {% if not compromiso_preseleccionado %}d-none{% endif %}">
+    <strong>Registrando evidencia para el compromiso <span id="alerta-comp-codigo">{{ compromiso_preseleccionado.codigo|default:"" }}</span>:</strong>
+    <span id="alerta-comp-titulo">{{ compromiso_preseleccionado.titulo|default:"" }}</span>
+    <span id="alerta-comp-territorio" class="text-muted ms-1">{% if compromiso_preseleccionado and compromiso_preseleccionado.sector %}· Territorio: {{ compromiso_preseleccionado.sector.nombre }}{% endif %}</span>
+    {% if compromiso_preseleccionado and compromiso_preseleccionado.fecha_limite %}
       <span class="text-muted ms-1">(Plazo: {{ compromiso_preseleccionado.fecha_limite|date:"d/m/Y" }})</span>
     {% endif %}
-    {% if compromiso_preseleccionado.es_autogestionada %}
+    {% if compromiso_preseleccionado and compromiso_preseleccionado.es_autogestionada %}
       <span class="badge bg-light text-secondary border ms-2">Autogestionada · Sin puntaje</span>
     {% endif %}
   </div>
-  {% endif %}
 
   <form id="activity-form" method="post" enctype="multipart/form-data">
     {% csrf_token %}
@@ -52,21 +126,21 @@
           </div>
 
           <div class="col-md-4">
-            <label class="form-label fw-bold">Meta a la que aporta *</label>
-            {% if asignaciones_meta %}
-              <select name="asignacion_meta_id" class="form-select" required>
+            <label class="form-label fw-bold" for="actividad-meta-select">Meta a la que aporta *</label>
+            <select id="actividad-meta-select" name="asignacion_meta_id" class="form-select" {% if asignaciones_meta %}required{% else %}disabled{% endif %}>
+              {% if asignaciones_meta %}
                 <option value="">-- Seleccione meta asignada --</option>
                 {% for am in asignaciones_meta %}
                   <option value="{{ am.id }}">{{ am.catalogo_meta.nombre }} ({{ am.ponderacion }}% · Meta: {{ am.cantidad_exigida }})</option>
                 {% endfor %}
-              </select>
-            {% else %}
-              <select name="meta_id" class="form-select" required>
-                <option value="">-- Seleccione una meta --</option>
-                {% for m in metas_reales %}
-                  <option value="{{ m.id }}">{{ m.nombre }} (Vale un {{ m.ponderacion }}%)</option>
-                {% endfor %}
-              </select>
+              {% else %}
+                <option value="">-- Sin metas asignadas --</option>
+              {% endif %}
+            </select>
+            {% if not asignaciones_meta %}
+              <div class="form-text text-warning-emphasis fw-semibold mt-1">
+                Aún no tienes metas asignadas para este trimestre.
+              </div>
             {% endif %}
           </div>
 
@@ -96,13 +170,20 @@
           <div class="col-12">
             <label class="form-label fw-bold" for="compromiso-existente-select">Vincular a compromiso abierto (Opcional)</label>
             <select id="compromiso-existente-select" name="compromiso_existente_id" class="form-select">
-              <option value="">-- Ningún compromiso previo --</option>
+              <option value="" data-autogestionada="false">-- Ningún compromiso previo --</option>
               {% for comp in compromisos_abiertos_usuario %}
-                <option value="{{ comp.id }}" {% if compromiso_preseleccionado and compromiso_preseleccionado.id == comp.id %}selected{% endif %}>
+                <option value="{{ comp.id }}"
+                        data-autogestionada="{% if comp.es_autogestionada %}true{% else %}false{% endif %}"
+                        {% if compromiso_preseleccionado and compromiso_preseleccionado.id == comp.id %}selected{% endif %}>
                   {{ comp.codigo }} — {{ comp.titulo }} ({{ comp.estado }}{% if comp.fecha_limite %} · Plazo {{ comp.fecha_limite|date:"d/m/Y" }}{% endif %}{% if comp.es_autogestionada %} · Autogestionada · Sin puntaje{% endif %})
                 </option>
               {% endfor %}
             </select>
+            <div id="aviso-tarea-autoasignada"
+                 class="alert alert-warning border-warning-subtle py-2 px-3 mt-2 mb-1 small {% if not compromiso_preseleccionado or not compromiso_preseleccionado.es_autogestionada %}d-none{% endif %}"
+                 role="alert">
+              <strong>Aviso:</strong> Esta tarea fue autoasignada por ti mismo, por lo que se registrará como respaldo pero no contabilizará puntaje.
+            </div>
             <small class="text-muted">Al seleccionar un compromiso abierto, esta evidencia quedará vinculada a su seguimiento sin duplicarlo en el Tubo.</small>
           </div>
         </div>
@@ -116,14 +197,6 @@
                 <option value="{{ h.id }}">{{ h.nombre }} ({{ h.territorio.nombre }})</option>
               {% endfor %}
             </select>
-          </div>
-          <div class="col-md-6 pt-md-4">
-            <div class="form-check">
-              <input class="form-check-input" type="checkbox" id="check-delegado" name="es_usuario_delegado">
-              <label class="form-check-label small fw-semibold text-danger" for="check-delegado">
-                El solicitante es el propio Delegado (se registra, pero no contabiliza puntaje)
-              </label>
-            </div>
           </div>
         </div>
       </div>
@@ -167,33 +240,36 @@
 
     <div class="card shadow-sm border-0 rounded-4 mb-4">
       <div class="card-body p-4">
-        <div class="form-check form-switch mb-4">
+        <div class="row g-3 mb-3">
+          <div class="col-md-6">
+            <label class="form-label fw-bold" for="actividad-delegacion">Delegación</label>
+            <select id="actividad-delegacion" name="territorio" class="form-select">
+              {% for del in delegaciones %}
+                <option value="{{ del.id }}" {% if prellenado_actividad.delegacion_id %}{% if del.id == prellenado_actividad.delegacion_id %}selected{% endif %}{% elif del.id == delegacion_actual_id %}selected{% endif %}>{{ del.nombre }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-6">
+            <label class="form-label fw-bold" for="actividad-sector">Territorio / Sector</label>
+            <select id="actividad-sector" name="sector_id" class="form-select">
+              <option value="">-- Opcional --</option>
+              {% for t in territorios %}
+                <option value="{{ t.id }}" data-delegacion-id="{{ t.delegacion_id }}" {% if prellenado_actividad.sector_id and prellenado_actividad.sector_id == t.id %}selected{% endif %}>{{ t }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+
+        <div class="form-check form-switch mb-3 pt-2 border-top">
           <input class="form-check-input" type="checkbox" id="commitment-toggle" name="crear_compromiso" {% if not compromiso_preseleccionado %}checked{% endif %}>
           <label class="form-check-label fw-bold" for="commitment-toggle">Ingresar como nuevo compromiso a la agenda colectiva (Tubo de Trabajo)</label>
         </div>
 
         <div id="bloque-compromiso">
-          <div class="row g-3 mb-3">
-            <div class="col-md-4">
-              <label class="form-label fw-bold">Delegación</label>
-              <select name="territorio" class="form-select">
-                {% for del in delegaciones %}
-                  <option value="{{ del.id }}" {% if prellenado_actividad.delegacion_id %}{% if del.id == prellenado_actividad.delegacion_id %}selected{% endif %}{% elif del.id == delegacion_actual_id %}selected{% endif %}>{{ del.nombre }}</option>
-                {% endfor %}
-              </select>
-            </div>
-            <div class="col-md-4">
-              <label class="form-label fw-bold">Territorio / Sector</label>
-              <select name="sector_id" class="form-select">
-                <option value="">-- Opcional --</option>
-                {% for t in territorios %}
-                  <option value="{{ t.id }}" {% if prellenado_actividad.sector_id and prellenado_actividad.sector_id == t.id %}selected{% endif %}>{{ t }}</option>
-                {% endfor %}
-              </select>
-            </div>
+          <div class="row g-3">
             <div class="col-md-4">
               <label class="form-label fw-bold">Área de apoyo</label>
-              <select name="area" class="form-select">
+              <select id="actividad-area" name="area" class="form-select">
                 <option {% if prellenado_actividad.area == 'Alumbrado público' %}selected{% endif %}>Alumbrado público</option>
                 <option {% if prellenado_actividad.area == 'Aseo y ornato' %}selected{% endif %}>Aseo y ornato</option>
                 <option {% if prellenado_actividad.area == 'Tránsito' %}selected{% endif %}>Tránsito</option>
@@ -201,10 +277,7 @@
                 <option {% if prellenado_actividad.area == 'Área Social' %}selected{% endif %}>Área Social</option>
               </select>
             </div>
-          </div>
-
-          <div class="row g-3">
-            <div class="col-md-6">
+            <div class="col-md-4">
               <label class="form-label fw-bold">Funcionario Responsable</label>
               <select name="responsable_id" class="form-select">
                 <option value="{{ request.user.id }}">Yo mismo ({{ nombre_usuario }})</option>
@@ -215,7 +288,7 @@
                 {% endfor %}
               </select>
             </div>
-            <div class="col-md-6">
+            <div class="col-md-4">
               <label class="form-label fw-bold">Fecha Comprometida</label>
               <input type="date" name="fecha_comprometida" class="form-control" value="{% now 'Y-m-d' %}">
             </div>
@@ -250,24 +323,93 @@ document.addEventListener("DOMContentLoaded", function () {
   const toggle = document.getElementById("commitment-toggle");
   const bloque = document.getElementById("bloque-compromiso");
   const compExistente = document.getElementById("compromiso-existente-select");
+  const avisoAutoasignada = document.getElementById("aviso-tarea-autoasignada");
+  const formActividad = document.getElementById("activity-form");
+
+  const actualizarAvisoAutoasignada = () => {
+    if (!compExistente || !avisoAutoasignada) return;
+    const opcion = compExistente.options[compExistente.selectedIndex];
+    const esAuto = Boolean(opcion && opcion.value && opcion.dataset.autogestionada === "true");
+    avisoAutoasignada.classList.toggle("d-none", !esAuto);
+  };
+
+  if (compExistente) {
+    compExistente.addEventListener("change", function () {
+      actualizarAvisoAutoasignada();
+      if (this.value && toggle && bloque) {
+        toggle.checked = false;
+        bloque.style.display = "none";
+      }
+    });
+    actualizarAvisoAutoasignada();
+  }
+
   if (toggle && bloque) {
     const sync = () => { bloque.style.display = toggle.checked ? "block" : "none"; };
     toggle.addEventListener("change", sync);
     sync();
-    if (compExistente) {
-      compExistente.addEventListener("change", function () {
-        if (this.value) {
-          toggle.checked = false;
-          sync();
-        }
-      });
-    }
+  }
+
+  if (formActividad) {
+    formActividad.addEventListener("reset", function () {
+      setTimeout(actualizarAvisoAutoasignada, 0);
+    });
   }
 
   const rutInput = document.getElementById("actividad-rut");
   const nombreInput = document.getElementById("actividad-contacto");
   const telInput = document.getElementById("actividad-telefono");
   const rutMsg = document.getElementById("actividad-rut-msg");
+  const actividadInput = document.querySelector('textarea[name="actividad"]');
+  const accionInput = document.querySelector('textarea[name="accion"]');
+  const delegacionSelect = document.getElementById("actividad-delegacion");
+  const sectorSelect = document.getElementById("actividad-sector");
+  const areaSelect = document.getElementById("actividad-area");
+  const alertaComp = document.getElementById("alerta-compromiso-preseleccionado");
+  const alertaCodigo = document.getElementById("alerta-comp-codigo");
+  const alertaTitulo = document.getElementById("alerta-comp-titulo");
+  const alertaTerritorio = document.getElementById("alerta-comp-territorio");
+
+  document.querySelectorAll(".btn-prellenar-tarea").forEach(function (btn) {
+    btn.addEventListener("click", function (ev) {
+      if (btn.classList.contains("disabled")) return;
+      ev.preventDefault();
+      const d = btn.dataset;
+      if (actividadInput) actividadInput.value = d.titulo || "";
+      if (compExistente) {
+        compExistente.value = d.compromisoId || "";
+        actualizarAvisoAutoasignada();
+      }
+      if (delegacionSelect && d.delegacionId) delegacionSelect.value = d.delegacionId;
+      if (sectorSelect) sectorSelect.value = d.sectorId || "";
+      if (areaSelect && d.area) {
+        const existeArea = Array.from(areaSelect.options).some(o => o.value === d.area || o.text === d.area);
+        if (existeArea) areaSelect.value = d.area;
+      }
+      if (rutInput) rutInput.value = d.rut || "";
+      if (nombreInput) nombreInput.value = d.contacto || "";
+      if (telInput) telInput.value = d.telefono || "";
+      if (toggle && bloque) {
+        toggle.checked = false;
+        bloque.style.display = "none";
+      }
+      if (alertaComp) {
+        if (alertaCodigo) alertaCodigo.textContent = d.codigo || "";
+        if (alertaTitulo) alertaTitulo.textContent = d.titulo || "";
+        if (alertaTerritorio) {
+          alertaTerritorio.textContent = d.sectorNombre ? "· Territorio: " + d.sectorNombre : "";
+        }
+        alertaComp.classList.remove("d-none");
+      }
+      const formEl = document.getElementById("activity-form");
+      if (formEl) {
+        formEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      if (accionInput) {
+        accionInput.focus();
+      }
+    });
+  });
 
   if (rutInput) {
     rutInput.addEventListener("blur", function () {
